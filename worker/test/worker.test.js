@@ -15,7 +15,7 @@ function fakeAi(textFor) {
   const calls = [];
   const generate = async (params) => {
     calls.push(params);
-    const out = textFor ? textFor(params) : { headline: "h", summary: "s", points: ["a"], note: "n", tip: "t", reply: "r" };
+    const out = textFor ? textFor(params) : { headline: "h", summary: "s", points: ["a"], note: "n", tip: "t", reply: "r", action: { type: "none", goal: "", p: 0, c: 0, f: 0, fact: "", field: "", value: "" } };
     return { text: JSON.stringify(out), finish: "stop" };
   };
   return { calls, generate };
@@ -65,10 +65,13 @@ test("weight: profile used in place of bio", async () => {
   assert.deepEqual(c.profile, { age: 40 });
   assert.equal(c.bio, undefined);
 });
-test("Workers AI request: Gemma 4, thinking off, strict JSON schema, system first", async () => {
+test("Workers AI request: note uses Gemma 4 thinking off; chat uses Qwen 3.8 with fallback", async () => {
   const calls = [];
   const e = { ...env(), AI: { run: async (model, input) => {
     calls.push({ model, input });
+    if (input.response_format.json_schema.schema.required.includes("reply")) {
+      return { choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ reply: "hola", action: { type: "none", goal: "", p: 0, c: 0, f: 0, fact: "", field: "", value: "" } }) } }] };
+    }
     return { choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ note: "n", tip: "t" }) } }] };
   } } };
   const r = await handle(req({ kind: "note", lang: "es", summary: {} }), e, { verifyToken: async () => "leonor" });
@@ -79,10 +82,56 @@ test("Workers AI request: Gemma 4, thinking off, strict JSON schema, system firs
   assert.equal(input.response_format.type, "json_schema");
   assert.equal(input.response_format.json_schema.strict, true);
   assert.deepEqual(input.response_format.json_schema.schema.required, ["note", "tip"]);
-  assert.equal(input.max_completion_tokens, 400);
+  assert.equal(input.max_completion_tokens, 500);
   assert.equal(input.messages[0].role, "system");
   assert.match(input.messages[0].content, /daily note/);
   assert.equal(input.messages[1].role, "user");
+
+  const cr = await handle(req({ kind: "chat", lang: "es", summary: {}, messages: msgs(1) }), e, { verifyToken: async () => "leonor" });
+  assert.deepEqual(await cr.json(), { reply: "hola", remaining: 29 });
+  assert.equal(calls[1].model, "@cf/qwen/qwen3.8-27b");
+  assert.equal(calls[1].input.reasoning_effort, "low");
+  assert.equal(calls[1].input.max_completion_tokens, 1600);
+});
+test("chat falls back silently to Gemma 4 when primary chat model fails or returns empty reply", async () => {
+  const models = [];
+  const e = { ...env(), AI: { run: async (model, input) => {
+    models.push({ model, max: input.max_completion_tokens, thinking: input.chat_template_kwargs });
+    if (model === "@cf/qwen/qwen3.8-27b") throw new Error("temporary 503");
+    return { choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ reply: "fallback ok", action: { type: "none", goal: "", p: 0, c: 0, f: 0, fact: "", field: "", value: "" } }) } }] };
+  } } };
+  const errLog = console.error;
+  console.error = () => {};
+  try {
+    const r = await handle(req({ kind: "chat", lang: "en", summary: {}, messages: msgs(1) }), e, { verifyToken: async () => "leonor" });
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { reply: "fallback ok", remaining: 29 });
+  } finally {
+    console.error = errLog;
+  }
+  assert.equal(models.length, 2);
+  assert.equal(models[0].model, "@cf/qwen/qwen3.8-27b");
+  assert.equal(models[1].model, "@cf/google/gemma-4-26b-a4b-it");
+  assert.equal(models[1].max, 1200);
+  assert.deepEqual(models[1].thinking, { enable_thinking: false });
+  assert.equal(e.COACH_LIMITS.m.size, 1, "cap counted once");
+});
+test("empty reply or note returns 502 bad_model_output and does not consume cap", async () => {
+  const e = env();
+  const rNote = await handle(req({ kind: "note", lang: "en", summary: {} }), e, {
+    generate: async () => ({ text: JSON.stringify({ note: "   ", tip: "t" }), finish: "stop" }),
+    verifyToken: async () => "leonor",
+  });
+  assert.equal(rNote.status, 502);
+  assert.deepEqual(await rNote.json(), { error: "bad_model_output" });
+
+  const rChat = await handle(req({ kind: "chat", lang: "en", summary: {}, messages: msgs(1) }), e, {
+    generate: async () => ({ text: JSON.stringify({ reply: "  ", action: { type: "none", goal: "", p: 0, c: 0, f: 0, fact: "", field: "", value: "" } }), finish: "stop" }),
+    verifyToken: async () => "leonor",
+  });
+  assert.equal(rChat.status, 502);
+  assert.deepEqual(await rChat.json(), { error: "bad_model_output" });
+  assert.equal(e.COACH_LIMITS.m.size, 0);
 });
 test("truncated reply -> 502 truncated; model error -> 502 upstream; bad JSON -> 502 bad_model_output", async () => {
   const body = { kind: "note", lang: "en", summary: {} };
@@ -235,7 +284,7 @@ test("chat carries the knowledge pack and medical guardrails; the daily note sta
   assert.match(chat.system, /Lancet Commission/);
   assert.match(chat.system, /Signs of stroke/);
   assert.doesNotMatch(note.system, /REFERENCE NOTES/);
-  assert.equal(chat.maxTokens, 900);
+  assert.equal(chat.maxTokens, 1600);
 });
 test("weight: 20 a day per user; 21st -> 429, old-style body otherwise unchanged", async () => {
   const e = env(), ai = fakeAi();
@@ -283,45 +332,71 @@ test("note/chat prompts say `today` is a partial day", async () => {
   }
 });
 
-// ---- coach memory ----
-test("chat schema requires reply and remember; note schema unchanged", async () => {
+// ---- coach actions & memory ----
+const noAct = { type: "none", goal: "", p: 0, c: 0, f: 0, fact: "", field: "", value: "" };
+test("chat schema requires reply and typed action; note schema unchanged", async () => {
   const ai = fakeAi();
   await run({ kind: "chat", lang: "en", summary: {}, messages: msgs(1) }, env(), ai);
   const s = ai.calls[0].schema;
-  assert.deepEqual(s.required, ["reply", "remember"]);
-  assert.equal(s.properties.remember.type, "string");
+  assert.deepEqual(s.required, ["reply", "action"]);
+  assert.deepEqual(s.properties.action.properties.type.enum, ["none", "set_targets", "remember_fact", "set_goal", "update_profile"]);
   assert.equal(s.additionalProperties, false);
 });
-test("chat remember: passed through trimmed and clamped to 80; empty/whitespace/non-string omitted", async () => {
-  const withRemember = (remember) => fakeAi(() => ({ reply: "ok", remember }));
+test("chat action remember_fact: passes through action + legacy remember trimmed/clamped; blank omitted", async () => {
+  const withAct = (action) => fakeAi(() => ({ reply: "ok", action: { ...noAct, ...action } }));
   const body = { kind: "chat", lang: "en", summary: {}, messages: msgs(1) };
-  let r = await run(body, env(), withRemember("  Struggles to sleep  "));
-  assert.deepEqual(r.json, { reply: "ok", remaining: 29, remember: "Struggles to sleep" });
-  r = await run(body, env(), withRemember("x".repeat(120)));
+  let r = await run(body, env(), withAct({ type: "remember_fact", fact: "  Struggles to sleep  " }));
+  assert.deepEqual(r.json, { reply: "ok", remaining: 29, remember: "Struggles to sleep", action: { type: "remember_fact", fact: "Struggles to sleep" } });
+  r = await run(body, env(), withAct({ type: "remember_fact", fact: "x".repeat(120) }));
+  assert.equal(r.json.action.fact.length, 80);
   assert.equal(r.json.remember.length, 80);
-  for (const v of ["", "   ", undefined, 5, null]) {
-    r = await run(body, env(), withRemember(v));
+  for (const v of ["", "   "]) {
+    r = await run(body, env(), withAct({ type: "remember_fact", fact: v }));
     assert.deepEqual(r.json, { reply: "ok", remaining: 29 });
   }
+  r = await run(body, env(), withAct({ type: "none" }));
+  assert.deepEqual(r.json, { reply: "ok", remaining: 29 });
 });
-test("note and weight responses never carry remember", async () => {
-  const ai = fakeAi(() => ({ headline: "h", summary: "s", points: ["a"], note: "n", tip: "t", reply: "r", remember: "fact" }));
+test("chat action set_targets, set_goal, update_profile: normalized and invalid payloads dropped", async () => {
+  const withAct = (action) => fakeAi(() => ({ reply: "ok", action: { ...noAct, ...action } }));
+  const body = { kind: "chat", lang: "en", summary: {}, messages: msgs(1) };
+
+  let r = await run(body, env(), withAct({ type: "set_targets", goal: "lean", p: 125, c: 120, f: 42 }));
+  assert.deepEqual(r.json, { reply: "ok", remaining: 29, action: { type: "set_targets", goal: "lean", p: 125, c: 120, f: 42 } });
+
+  r = await run(body, env(), withAct({ type: "set_targets", goal: "", p: 0, c: 120, f: 42 }));
+  assert.deepEqual(r.json, { reply: "ok", remaining: 29 });
+
+  r = await run(body, env(), withAct({ type: "set_goal", goal: "bulk" }));
+  assert.deepEqual(r.json, { reply: "ok", remaining: 29, action: { type: "set_goal", goal: "bulk" } });
+
+  r = await run(body, env(), withAct({ type: "update_profile", field: "avoids", value: "  shellfish  " }));
+  assert.deepEqual(r.json, { reply: "ok", remaining: 29, action: { type: "update_profile", field: "avoids", value: "shellfish" } });
+
+  r = await run(body, env(), withAct({ type: "update_profile", field: "bad", value: "x" }));
+  assert.deepEqual(r.json, { reply: "ok", remaining: 29 });
+});
+test("note and weight responses never carry remember or action", async () => {
+  const ai = fakeAi(() => ({ headline: "h", summary: "s", points: ["a"], note: "n", tip: "t", reply: "r", remember: "fact", action: { ...noAct, type: "set_goal", goal: "bulk" } }));
   const n = await run({ kind: "note", lang: "en", summary: {} }, env(), ai);
   assert.deepEqual(n.json, { note: "n", tip: "t" });
   const w = await run({ kind: "weight", lang: "en", facts: { a: 1 } }, env(), ai);
   assert.equal("remember" in w.json, false);
+  assert.equal("action" in w.json, false);
 });
-test("memory rules live in the chat prompt only", async () => {
+test("action & memory rules live in the chat prompt only, with honesty guardrail", async () => {
   const ai = fakeAi();
   await run({ kind: "note", lang: "en", summary: {} }, env(), ai);
   await run({ kind: "chat", lang: "en", summary: {}, messages: msgs(1) }, env(), ai);
   await run({ kind: "weight", lang: "en", facts: { a: 1 } }, env(), ai);
   const [note, chat, weight] = ai.calls;
-  assert.match(chat.system, /remember/);
+  assert.match(chat.system, /set_targets/);
+  assert.match(chat.system, /remember_fact/);
+  assert.match(chat.system, /never tell/i);
   assert.match(chat.system, /reveal nothing lasting/);
   assert.match(chat.system, /not by what they ask/);
   assert.doesNotMatch(chat.system, /memoryDeclined|declined/i);
   assert.match(chat.system, /60 characters/);
-  assert.doesNotMatch(note.system, /reveal nothing lasting|memoryDeclined/);
-  assert.doesNotMatch(weight.system, /reveal nothing lasting|memoryDeclined/);
+  assert.doesNotMatch(note.system, /reveal nothing lasting|memoryDeclined|set_targets/);
+  assert.doesNotMatch(weight.system, /reveal nothing lasting|memoryDeclined|set_targets/);
 });

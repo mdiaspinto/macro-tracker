@@ -302,11 +302,19 @@
   @keyframes chatDot{0%,80%,100%{opacity:.3}40%{opacity:1}}
   .mem-card{align-self:flex-start;width:min(100%,360px);margin-top:-2px;padding:12px;border-radius:16px;background:var(--panel);border:1px solid var(--line-strong)}
   .mem-card p{margin:0 0 8px;font-size:14px;font-weight:700}
-  .mem-card input{width:100%;min-height:44px;padding:8px 12px;border-radius:12px;border:1.5px solid var(--line-strong);background:var(--panel);color:var(--text);font:inherit;font-size:16px}
-  .mem-card input:focus{outline:none;border-color:var(--focus);box-shadow:0 0 0 3px color-mix(in srgb,var(--focus) 22%,transparent)}
+  .mem-card input,.mem-card select{width:100%;min-height:44px;padding:8px 12px;border-radius:12px;border:1.5px solid var(--line-strong);background:var(--panel);color:var(--text);font:inherit;font-size:16px}
+  .mem-card input:focus,.mem-card select:focus{outline:none;border-color:var(--focus);box-shadow:0 0 0 3px color-mix(in srgb,var(--focus) 22%,transparent)}
   .mem-actions{display:flex;gap:8px;margin-top:10px}
   .mem-actions .btn{flex:1;justify-content:center;min-height:44px}
   .mem-note{align-self:flex-start;font-size:13px;color:var(--muted);padding:0 6px;margin-top:-4px}
+  .act-sub{margin:-2px 0 8px;font-size:13px;font-weight:500;color:var(--muted)}
+  .act-sub.err{color:var(--over);font-weight:600;margin-top:8px;margin-bottom:0}
+  .act-macros{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+  .act-macros label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;font-weight:700;color:var(--muted)}
+  .act-macros input{text-align:center;padding:8px 6px}
+  .chat-head-actions{display:flex;align-items:center;gap:6px}
+  .chat-new{min-height:36px;padding:0 10px;font-size:13px}
+  .chat-new[hidden]{display:none}
   .chat-status{padding:0 16px;font-size:14.5px;font-weight:700;color:var(--muted);display:flex;align-items:center;gap:10px;flex-wrap:wrap}
   .chat-status:empty{display:none}
   .chat-status .err{color:var(--over)}
@@ -1314,7 +1322,7 @@
 <!-- Coach chat (bottom sheet) -->
 <div class="overlay sheet" id="chatOverlay">
   <div class="modal" role="dialog" aria-modal="true" aria-labelledby="chatTitle">
-    <div class="head"><h3 id="chatTitle" data-i18n="chatTitle">Your coach</h3><button class="x" data-close-chat data-i18n-title="chatClose">×</button></div>
+    <div class="head"><h3 id="chatTitle" data-i18n="chatTitle">Your coach</h3><div class="chat-head-actions"><button type="button" class="btn btn-ghost chat-new" id="chatNew" data-chat-new data-i18n="chatNew" hidden>New chat</button><button class="x" data-close-chat data-i18n-title="chatClose">×</button></div></div>
     <div class="chat-log" id="chatLog" aria-live="polite"></div>
     <div class="chat-status" id="chatStatus"></div>
     <form class="chat-form" id="chatForm">
@@ -1436,8 +1444,8 @@
 <script src="charts.js?v=20261119"></script>
 <script src="brain.js?v=20261119"></script>
 <script src="game.js?v=20261119"></script>
-<script src="adapt.js?v=20261126"></script>
-<script src="coach.js?v=20261119"></script>
+<script src="adapt.js?v=20261217"></script>
+<script src="coach.js?v=20261217"></script>
 <script src="shop.js?v=20261119"></script>
 <script src="demo.js?v=20261119"></script>
 <script src="tour.js?v=20261119"></script>
@@ -1665,12 +1673,19 @@ const T = {
     dailyTotals:"Daily totals", pctTarget:"% of target",
     insSetting:"Weight-change breakdown", insSettingHint:"After each weigh-in, explain what you ate and why your weight moved. When signed in, an AI model writes the explanation from your food totals.",
     insTitle:"Why your weight changed", coachLogin:"Log in to meet your coach",
-    coachNoteHead:"Your coach says", coachAsk:"Ask your coach", chatTitle:"Your coach", chatClose:"Close",
+    coachNoteHead:"Your coach says", coachAsk:"Ask your coach", chatTitle:"Your coach", chatClose:"Close", chatNew:"New chat",
     chatEmpty:"Ask anything about your food, your week or your goals.", chatPh:"Type your question…", chatSend:"Send",
     chatTyping:"Your coach is writing…", chatLeft:"{n} left today", chatCapped:"That's all the questions for today. Your coach will be back tomorrow!",
     memAsk:"Remember this for next time?", memYes:"Remember", memNo:"No thanks", memSaved:"Saved to About me", memNotSaved:"Not saved",
     memAdded:"Added to About me", memDup:"Already in About me", memFull:"About me is full (15) — remove one first", memTitle:"What your coach remembers", memRemove:"Remove", memFact:"Fact to remember",
     memEmpty:"Nothing yet — when something in a chat seems worth remembering, your coach will ask first.",
+    actTargetsAsk:"Update {goal} targets?", actTargetsNow:"Now: {p}P · {c}C · {f}F ({kcal} kcal)", actTargetsKcal:"New total: {kcal} kcal",
+    actTargetsInvalid:"Keep at least 1,200 kcal, 50 g protein, 60 g carbs and safe fat.",
+    actApply:"Apply", actKeep:"Keep current", actTargetsApplied:"Targets updated", actKept:"Kept current",
+    actGoalAsk:"Switch goal to {goal}?", actGoalApplied:"Goal switched to {goal}",
+    actProfileAsk:"Update {field}?", actProfileApplied:"About me updated",
+    actField_likes:"Foods you love", actField_avoids:"Foods you avoid", actField_tone:"Coach tone", actField_activity:"Activity level",
+    chatPending:"Your last message wasn't answered yet.",
     chatError:"Your coach couldn't answer just now.", chatRetry:"Try again", insEmpty:"Log at least two weigh-ins to see what drove the change.",
     insGained:"You gained {kg} in {days} days", insLost:"You lost {kg} in {days} days", insSame:"Your weight held steady over {days} days",
     insStatAte:"Ate / day", insStatMaint:"Maintenance", insStatExpected:"Expected from food", insStatActual:"Actual change",
@@ -1867,12 +1882,19 @@ const T = {
     dailyTotals:"Totales del día", pctTarget:"% del objetivo",
     insSetting:"Explicación del cambio de peso", insSettingHint:"Tras cada pesaje, explica lo que comiste y por qué cambió tu peso. Con la sesión iniciada, un modelo de IA redacta la explicación a partir de tus totales.",
     insTitle:"Por qué cambió tu peso", coachLogin:"Inicia sesión para conocer a tu coach",
-    coachNoteHead:"Tu coach dice", coachAsk:"Pregúntale a tu coach", chatTitle:"Tu coach", chatClose:"Cerrar",
+    coachNoteHead:"Tu coach dice", coachAsk:"Pregúntale a tu coach", chatTitle:"Tu coach", chatClose:"Cerrar", chatNew:"Nuevo chat",
     chatEmpty:"Pregunta lo que quieras sobre tu comida, tu semana o tus metas.", chatPh:"Escribe tu pregunta…", chatSend:"Enviar",
     chatTyping:"Tu coach está escribiendo…", chatLeft:"Preguntas que te quedan hoy: {n}", chatCapped:"Ya no quedan preguntas por hoy. ¡Tu coach vuelve mañana!",
     memAsk:"¿Lo recuerdo para la próxima vez?", memYes:"Recordar", memNo:"No, gracias", memSaved:"Guardado en Sobre mí", memNotSaved:"No guardado",
     memAdded:"Añadido a Sobre mí", memDup:"Ya está en Sobre mí", memFull:"Sobre mí está lleno (15): quita uno primero", memTitle:"Lo que tu coach recuerda", memRemove:"Quitar", memFact:"Dato para recordar",
     memEmpty:"Todavía nada — cuando algo de un chat valga la pena recordar, tu coach te preguntará primero.",
+    actTargetsAsk:"¿Actualizar objetivos de {goal}?", actTargetsNow:"Ahora: {p}P · {c}C · {f}F ({kcal} kcal)", actTargetsKcal:"Nuevo total: {kcal} kcal",
+    actTargetsInvalid:"Mantén al menos 1.200 kcal, 50 g proteína, 60 g carbos y grasa suficiente.",
+    actApply:"Aplicar", actKeep:"Mantener actual", actTargetsApplied:"Objetivos actualizados", actKept:"Sin cambios",
+    actGoalAsk:"¿Cambiar objetivo a {goal}?", actGoalApplied:"Objetivo cambiado a {goal}",
+    actProfileAsk:"¿Actualizar {field}?", actProfileApplied:"Sobre mí actualizado",
+    actField_likes:"Comidas que te encantan", actField_avoids:"Comidas que evitas", actField_tone:"Tono del coach", actField_activity:"Nivel de actividad",
+    chatPending:"Tu último mensaje aún no tiene respuesta.",
     chatError:"Tu coach no pudo responder ahora.", chatRetry:"Intentar de nuevo", insEmpty:"Registra al menos dos pesajes para ver qué causó el cambio.",
     insGained:"Subiste {kg} en {days} días", insLost:"Bajaste {kg} en {days} días", insSame:"Tu peso se mantuvo estable en {days} días",
     insStatAte:"Comido / día", insStatMaint:"Mantenimiento", insStatExpected:"Esperado por comida", insStatActual:"Cambio real",
@@ -2074,8 +2096,9 @@ function load(){
   return { users, activeId:users[0].id, migrations:{clearedSeedFoods:true, setupProfiles:true, fixProfileTargets:true} };
 }
 function save(){
-  if(demoMode){ localStorage.setItem(Demo.KEY, JSON.stringify(state)); return; }   // the demo never touches the real key or the cloud
-  localStorage.setItem(KEY, JSON.stringify(state)); scheduleCloudSync();
+  if(demoMode){ try{ localStorage.setItem(Demo.KEY, JSON.stringify(state)); }catch(e){} return; }   // the demo never touches the real key or the cloud
+  try{ localStorage.setItem(KEY, JSON.stringify(state)); }catch(e){}
+  scheduleCloudSync();
 }
 function user(){ return state.users.find(u=>u.id===state.activeId) || state.users[0]; }
 function targets(){ return user().targets[user().goal]; }
@@ -2106,6 +2129,7 @@ function renderAll(){
   if(curTab==="metrics") renderMetrics();
   if(curTab==="collection") renderCollection();
   if(curTab==="brain") renderBrainView(badgeList);
+  renderChat();
   scheduleCelebrate(badgeList);
 }
 
@@ -3927,61 +3951,187 @@ function coachBlock(u){
 function requestCoachNote(){
   if(!demoMode && curTab==="tracker" && celebrateReady && cloudEnabled() && session && profile().coachOn!==false) Coach.ensureNote(user(), todayStr());
 }
+const CHAT_UI_KEY = "macroTracker.chatUi.v1";
 let chatWaiting=false, chatError=false;
-function openChat(){
+function readChatUi(){ try{ return JSON.parse(sessionStorage.getItem(CHAT_UI_KEY)||"null")||{}; }catch(e){ return {}; } }
+function writeChatUi(patch){
+  try{
+    const u=user(), prev=readChatUi();
+    const base = prev.userId===u.id ? prev : { userId:u.id };
+    sessionStorage.setItem(CHAT_UI_KEY, JSON.stringify(Object.assign(base, patch, { userId:u.id })));
+  }catch(e){}
+}
+function openChat(fromRestore){
   if(!session || profile().coachOn===false) return;
   chatError=false;
   document.getElementById("chatOverlay").classList.add("on");
+  const ui=readChatUi(), inp=document.getElementById("chatInput");
+  if(ui.userId===user().id && typeof ui.draft==="string" && !inp.value) inp.value=ui.draft;
+  writeChatUi({ open:true });
   renderChat();
-  setTimeout(()=>document.getElementById("chatInput").focus(),50);
+  if(!fromRestore) setTimeout(()=>inp.focus(),50);
 }
-function closeChat(){ document.getElementById("chatOverlay").classList.remove("on"); /* drop any half-edited card draft */ document.getElementById("chatLog").innerHTML=""; maybeStartTour(); }
+function closeChat(){
+  document.getElementById("chatOverlay").classList.remove("on");
+  document.getElementById("chatLog").innerHTML="";
+  writeChatUi({ open:false, cardKey:null, cardDraft:null });
+  maybeStartTour();
+}
+function startNewChat(){
+  if(chatWaiting) return;
+  Coach.clearChat(user(), todayStr(), Date.now());
+  chatError=false;
+  writeChatUi({ cardKey:null, cardDraft:null });
+  save(); renderChat();
+}
+function currentCardDraft(key){
+  const card=document.querySelector(".mem-card");
+  if(card && Coach.keepDraft(card.dataset.actKey, key)){
+    const t=card.dataset.actType;
+    if(t==="remember_fact"){ const el=document.getElementById("memInput"); return el ? el.value : null; }
+    if(t==="set_targets"){
+      const p=document.getElementById("actP"), c=document.getElementById("actC"), f=document.getElementById("actF");
+      return p && c && f ? { p:p.value, c:c.value, f:f.value } : null;
+    }
+    if(t==="update_profile"){ const el=document.getElementById("actVal"); return el ? el.value : null; }
+  }
+  const ui=readChatUi();
+  if(ui.userId===user().id && Coach.keepDraft(ui.cardKey, key)) return ui.cardDraft;
+  return null;
+}
 function renderChat(){
   if(!document.getElementById("chatOverlay").classList.contains("on")) return;
   const u=user(), today=todayStr(), msgs=Coach.chatFor(u,today), capped=Coach.isCapped(u,today), left=Coach.remainingFor(u,today);
   const log=document.getElementById("chatLog");
-  const pending=Coach.pendingRemember(msgs), pm=msgs[pending];
-  // Keep a half-edited fact (and focus) across re-renders, but only for this very card (user, day, message, fact).
-  const old=document.getElementById("memInput"), refocus=!!old && document.activeElement===old;
-  const key=pm ? Coach.draftKey(u,today,pending,pm.remember) : null;
-  const kept=old && Coach.keepDraft(old.dataset.memKey,key) ? old.value : null, caret=refocus && kept!=null ? old.selectionStart : null;
+  const pending=Coach.pendingAction(msgs), pm=msgs[pending], pa=pm ? Coach.actionOf(pm) : null;
+  const key=pa ? Coach.actionDraftKey(u,pending,pa) : null;
+  const activeEl=document.activeElement, activeId=activeEl && log.contains(activeEl) ? activeEl.id : null;
+  const caret=activeId && typeof activeEl.selectionStart==="number" ? activeEl.selectionStart : null;
+  const kept=key ? currentCardDraft(key) : null;
   log.innerHTML = (msgs.length ? "" : `<p class="chat-empty">${t("chatEmpty")}</p>`)
-    + msgs.map((m,i)=>`<div class="chat-msg ${m.role==="assistant" ? "bot" : "me"}">${escapeHtml(m.text)}</div>`+memoryCard(m,i,pending,kept,key)).join("")
+    + msgs.map((m,i)=>`<div class="chat-msg ${m.role==="assistant" ? "bot" : "me"}">${escapeHtml(m.text)}</div>`+actionCard(m,i,pending,kept,key,u)).join("")
     + (chatWaiting ? `<div class="chat-msg bot typing" role="status" aria-label="${escapeAttr(t("chatTyping"))}"><span></span><span></span><span></span></div>` : "");
   log.scrollTop=log.scrollHeight;
-  const mi=document.getElementById("memInput");
-  if(mi && refocus && kept!=null){ mi.focus(); if(caret!=null) mi.setSelectionRange(caret,caret); }
+  if(activeId){
+    const el=document.getElementById(activeId);
+    if(el){ el.focus(); if(caret!=null && el.type==="text") try{ el.setSelectionRange(caret,caret); }catch(e){} }
+  }
+  const unanswered = !chatWaiting && Coach.hasUnanswered(msgs);
   document.getElementById("chatStatus").innerHTML = capped ? `<span>${t("chatCapped")}</span>`
     : chatError ? `<span class="err">${t("chatError")}</span><button class="btn btn-ghost" data-chat-retry>${t("chatRetry")}</button>`
+    : unanswered ? `<span>${t("chatPending")}</span><button class="btn btn-ghost" data-chat-retry>${t("chatRetry")}</button>`
     : left!=null && left<=5 ? `<span>${t("chatLeft",{n:left})}</span>` : "";
+  document.getElementById("chatNew").hidden = !msgs.length || chatWaiting;
   document.getElementById("chatInput").disabled=capped;
   document.getElementById("chatSend").disabled=capped || chatWaiting;
 }
-// "Remember this?" card under the latest unanswered suggestion; answered ones collapse to a one-line note.
-function memoryCard(m,i,pending,kept,key){
-  if(m.role!=="assistant" || !m.remember) return "";
-  if(m.rememberState) return `<div class="mem-note">${t(m.rememberState==="saved" ? "memSaved" : "memNotSaved")}</div>`;
-  if(i!==pending || !Coach.canSuggest(profile(), m.remember)) return "";
-  return `<div class="mem-card"><p>${t("memAsk")}</p>
-    <input id="memInput" data-mem-key="${escapeAttr(key)}" maxlength="80" autocomplete="off" aria-label="${escapeAttr(t("memFact"))}" value="${escapeAttr(kept!=null ? kept : m.remember)}">
-    <div class="mem-actions"><button class="btn btn-primary" data-mem-yes="${i}" ${Coach.canRemember(kept!=null ? kept : m.remember) ? "" : "disabled"}>${t("memYes")}</button><button class="btn btn-ghost" data-mem-no="${i}">${t("memNo")}</button></div></div>`;
-}
-function answerMemory(i, yes){
-  const u=user(), msg=Coach.chatFor(u,todayStr())[i]; if(!msg || !msg.remember || msg.rememberState) return;
-  const p=profile(u), inp=document.getElementById("memInput");
-  let toastKey="memAdded";
-  if(yes){
-    if(!inp || !Coach.canRemember(inp.value)) return;   // never fall back to the model's text
-    const r=Coach.saveFact(p, inp.value);
-    saveProfile({memory:r.memory, memoryDeclined:r.memoryDeclined}, true);
-    msg.rememberState = r.status==="added" || r.status==="duplicate" ? "saved" : "full";
-    toastKey = r.status==="added" ? "memAdded" : r.status==="duplicate" ? "memDup" : "memFull";
-  } else {
-    saveProfile({memoryDeclined:Coach.declineMemory(p,msg.remember)}, true);
-    msg.rememberState = "declined";
+function actionNoteKey(a, state){
+  if(a.type==="remember_fact") return state==="saved"||state==="applied" ? "memSaved" : "memNotSaved";
+  if(state==="applied"||state==="saved"){
+    if(a.type==="set_targets") return "actTargetsApplied";
+    if(a.type==="set_goal") return "actGoalApplied";
+    return "actProfileApplied";
   }
-  save(); renderChat(); renderMemoryList();
-  if(yes) toast(t(toastKey));
+  return "actKept";
+}
+// Confirmation card under the latest unanswered coach action; answered ones collapse to a one-line note.
+function actionCard(m,i,pending,kept,key,u){
+  const a=Coach.actionOf(m);
+  if(m.role!=="assistant" || !a) return "";
+  const st=m.actionState || m.rememberState;
+  if(st) return `<div class="mem-note">${t(actionNoteKey(a,st), a.goal ? {goal:t(a.goal)} : {})}</div>`;
+  if(i!==pending || !Coach.validateAction(u, a, profile(u)).ok) return "";
+  if(a.type==="remember_fact"){
+    const val=typeof kept==="string" ? kept : a.fact;
+    return `<div class="mem-card" data-act-key="${escapeAttr(key)}" data-act-type="remember_fact"><p>${t("memAsk")}</p>
+      <input id="memInput" maxlength="80" autocomplete="off" aria-label="${escapeAttr(t("memFact"))}" value="${escapeAttr(val)}">
+      <div class="mem-actions"><button class="btn btn-primary" data-act-yes="${i}" ${Coach.canRemember(val) ? "" : "disabled"}>${t("memYes")}</button><button class="btn btn-ghost" data-act-no="${i}">${t("memNo")}</button></div></div>`;
+  }
+  if(a.type==="set_targets"){
+    const goal=a.goal==="bulk" ? "bulk" : "lean";
+    const cur=(u.targets && u.targets[goal]) || {p:0,c:0,f:0};
+    const pv=kept && typeof kept==="object" ? kept.p : a.p;
+    const cv=kept && typeof kept==="object" ? kept.c : a.c;
+    const fv=kept && typeof kept==="object" ? kept.f : a.f;
+    const v=Coach.validateAction(u, {type:"set_targets", goal, p:pv, c:cv, f:fv}, profile(u)), ok=v.ok;
+    const curK=Math.round(CAL(cur.p,cur.c,cur.f)), newK=Math.round(CAL(Number(pv)||0,Number(cv)||0,Number(fv)||0));
+    return `<div class="mem-card" data-act-key="${escapeAttr(key)}" data-act-type="set_targets" data-act-goal="${goal}">
+      <p>${t("actTargetsAsk",{goal:t(goal)})}</p>
+      <div class="act-sub">${t("actTargetsNow",{p:cur.p,c:cur.c,f:cur.f,kcal:curK})}</div>
+      <div class="act-macros">
+        <label>${t("protein")} (g)<input id="actP" type="number" inputmode="numeric" min="50" max="350" value="${escapeAttr(String(pv))}"></label>
+        <label>${t("carbs")} (g)<input id="actC" type="number" inputmode="numeric" min="60" max="700" value="${escapeAttr(String(cv))}"></label>
+        <label>${t("fat")} (g)<input id="actF" type="number" inputmode="numeric" min="30" max="200" value="${escapeAttr(String(fv))}"></label>
+      </div>
+      <div class="act-sub" id="actKcal" style="margin-top:8px;margin-bottom:0">${t("actTargetsKcal",{kcal:newK})}</div>
+      <div class="act-sub err" id="actErr" ${ok||v.reason==="unchanged"?"hidden":""}>${t("actTargetsInvalid")}</div>
+      <div class="mem-actions"><button class="btn btn-primary" data-act-yes="${i}" ${ok?"":"disabled"}>${t("actApply")}</button><button class="btn btn-ghost" data-act-no="${i}">${t("actKeep")}</button></div></div>`;
+  }
+  if(a.type==="set_goal"){
+    return `<div class="mem-card" data-act-key="${escapeAttr(key)}" data-act-type="set_goal">
+      <p>${t("actGoalAsk",{goal:t(a.goal)})}</p>
+      <div class="mem-actions"><button class="btn btn-primary" data-act-yes="${i}">${t("actApply")}</button><button class="btn btn-ghost" data-act-no="${i}">${t("actKeep")}</button></div></div>`;
+  }
+  if(a.type==="update_profile"){
+    const val=typeof kept==="string" ? kept : a.value;
+    let ctrl="";
+    if(a.field==="tone"){
+      ctrl=`<select id="actVal">${["cheer","straight"].map(v=>`<option value="${v}" ${v===val?"selected":""}>${escapeHtml(t("tone_"+v))}</option>`).join("")}</select>`;
+    } else if(a.field==="activity"){
+      ctrl=`<select id="actVal">${["sedentary","light","moderate","active","very"].map(v=>`<option value="${v}" ${v===val?"selected":""}>${escapeHtml(t("act"+v[0].toUpperCase()+v.slice(1)))}</option>`).join("")}</select>`;
+    } else {
+      ctrl=`<input id="actVal" maxlength="200" autocomplete="off" value="${escapeAttr(val)}">`;
+    }
+    const ok=Coach.validateAction(u, {type:"update_profile", field:a.field, value:val}, profile(u)).ok;
+    return `<div class="mem-card" data-act-key="${escapeAttr(key)}" data-act-type="update_profile" data-act-field="${escapeAttr(a.field)}">
+      <p>${t("actProfileAsk",{field:t("actField_"+a.field)})}</p>${ctrl}
+      <div class="mem-actions"><button class="btn btn-primary" data-act-yes="${i}" ${ok?"":"disabled"}>${t("actApply")}</button><button class="btn btn-ghost" data-act-no="${i}">${t("actKeep")}</button></div></div>`;
+  }
+  return "";
+}
+function readProposedAction(a){
+  if(a.type==="remember_fact"){ const inp=document.getElementById("memInput"); return inp ? {type:"remember_fact", fact:inp.value} : null; }
+  if(a.type==="set_targets"){
+    const p=document.getElementById("actP"), c=document.getElementById("actC"), f=document.getElementById("actF");
+    return p && c && f ? {type:"set_targets", goal:a.goal, p:Number(p.value), c:Number(c.value), f:Number(f.value)} : null;
+  }
+  if(a.type==="update_profile"){ const el=document.getElementById("actVal"); return el ? {type:"update_profile", field:a.field, value:el.value} : null; }
+  return a;
+}
+function answerAction(i, yes){
+  const u=user(), msg=Coach.chatFor(u,todayStr())[i], a=Coach.actionOf(msg);
+  if(!msg || !a || msg.actionState || msg.rememberState) return;
+  const p=profile(u);
+  let toastText="";
+  if(yes){
+    const proposed=readProposedAction(a);
+    if(!proposed) return;
+    if(a.type==="remember_fact"){
+      if(!Coach.canRemember(proposed.fact)) return;
+      const r=Coach.saveFact(p, proposed.fact);
+      saveProfile({memory:r.memory, memoryDeclined:r.memoryDeclined}, true);
+      msg.actionState = msg.rememberState = r.status==="added" || r.status==="duplicate" ? "saved" : "full";
+      toastText = t(r.status==="added" ? "memAdded" : r.status==="duplicate" ? "memDup" : "memFull");
+    } else {
+      const r=Coach.applyAction(u, proposed, p, Date.now());
+      if(r.status!=="applied") return;
+      if(r.profilePatch) saveProfile(r.profilePatch, true);
+      msg.action = r.action;
+      msg.actionState = "applied";
+      toastText = a.type==="set_targets" ? t("actTargetsApplied")
+        : a.type==="set_goal" ? t("actGoalApplied",{goal:t(r.action.goal)})
+        : t("actProfileApplied");
+    }
+  } else {
+    if(a.type==="remember_fact"){
+      saveProfile({memoryDeclined:Coach.declineMemory(p, a.fact)}, true);
+      msg.rememberState = "declined";
+    }
+    msg.actionState = "declined";
+  }
+  writeChatUi({ cardKey:null, cardDraft:null });
+  save(); renderAll(); renderMemoryList(); renderTargets(); renderUserList();
+  if(yes && toastText) toast(toastText);
 }
 // text = new question; no text = retry the unanswered history.
 async function sendChat(text){
@@ -3991,21 +4141,44 @@ async function sendChat(text){
   catch(e){ chatError = e.kind!=="capped"; }
   finally{ chatWaiting=false; renderChat(); }
 }
+document.getElementById("chatInput").addEventListener("input",e=>{
+  writeChatUi({ draft:e.target.value });
+});
 document.getElementById("chatForm").addEventListener("submit",e=>{
   e.preventDefault();
   const inp=document.getElementById("chatInput"), v=inp.value.trim();
   if(!v || chatWaiting) return;
-  inp.value=""; sendChat(v);
+  inp.value=""; writeChatUi({ draft:"" }); sendChat(v);
 });
-document.getElementById("chatLog").addEventListener("input",e=>{
-  if(e.target.id!=="memInput") return;
-  const y=document.querySelector("[data-mem-yes]"); if(y) y.disabled=!Coach.canRemember(e.target.value);
-});
+function onCardEdit(e){
+  const card=e.target.closest(".mem-card"); if(!card) return;
+  const key=card.dataset.actKey, type=card.dataset.actType, y=card.querySelector("[data-act-yes]");
+  if(type==="remember_fact" && e.target.id==="memInput"){
+    writeChatUi({ cardKey:key, cardDraft:e.target.value });
+    if(y) y.disabled=!Coach.canRemember(e.target.value);
+  } else if(type==="set_targets"){
+    const p=document.getElementById("actP"), c=document.getElementById("actC"), f=document.getElementById("actF");
+    if(!p || !c || !f) return;
+    writeChatUi({ cardKey:key, cardDraft:{ p:p.value, c:c.value, f:f.value } });
+    const v=Coach.validateAction(user(), {type:"set_targets", goal:card.dataset.actGoal, p:Number(p.value), c:Number(c.value), f:Number(f.value)}, profile());
+    const kc=document.getElementById("actKcal"), er=document.getElementById("actErr");
+    if(kc) kc.textContent=t("actTargetsKcal",{kcal:Math.round(CAL(Number(p.value)||0,Number(c.value)||0,Number(f.value)||0))});
+    if(er) er.hidden=v.ok || v.reason==="unchanged";
+    if(y) y.disabled=!v.ok;
+  } else if(type==="update_profile" && e.target.id==="actVal"){
+    writeChatUi({ cardKey:key, cardDraft:e.target.value });
+    const ok=Coach.validateAction(user(), {type:"update_profile", field:card.dataset.actField, value:e.target.value}, profile()).ok;
+    if(y) y.disabled=!ok;
+  }
+}
+document.getElementById("chatLog").addEventListener("input", onCardEdit);
+document.getElementById("chatLog").addEventListener("change", onCardEdit);
 document.getElementById("chatOverlay").addEventListener("click",e=>{
   if(e.target.id==="chatOverlay"||e.target.closest("[data-close-chat]")){ closeChat(); return; }
+  if(e.target.closest("[data-chat-new]")){ startNewChat(); return; }
   if(e.target.closest("[data-chat-retry]")) sendChat();
-  const y=e.target.closest("[data-mem-yes]"), n=e.target.closest("[data-mem-no]");
-  if(y) answerMemory(Number(y.dataset.memYes), true); else if(n) answerMemory(Number(n.dataset.memNo), false);
+  const y=e.target.closest("[data-act-yes]"), n=e.target.closest("[data-act-no]");
+  if(y) answerAction(Number(y.dataset.actYes), true); else if(n) answerAction(Number(n.dataset.actNo), false);
 });
 
 /* ---- shared chart helpers ---- */
@@ -4553,10 +4726,20 @@ function mergeState(primary,secondary){
 }
 
 /* ---- background sync ---- */
+let cloudDirty=false;
 function scheduleCloudSync(){
   if(demoMode || !cloudEnabled() || !session) return;
+  cloudDirty=true;
   clearTimeout(cloudTimer);
-  cloudTimer=setTimeout(()=>{ cloudPut(payloadOf()).catch(()=>{}); }, 1500);
+  cloudTimer=setTimeout(()=>{ cloudDirty=false; cloudPut(payloadOf()).catch(()=>{ cloudDirty=true; }); }, 1500);
+}
+// Flush pending cloud sync on reload or tab hide so recent chat turns reach Firebase.
+function flushCloudSync(){
+  if(!cloudDirty || demoMode || !cloudEnabled() || !session) return;
+  if(!(session.expiresAt-60000 > Date.now())) return;
+  clearTimeout(cloudTimer); cloudDirty=false;
+  const url=FIREBASE.databaseURL.replace(/\/+$/,"") + "/users/" + session.uid + ".json?auth=" + encodeURIComponent(session.idToken);
+  try{ fetch(url, { method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payloadOf()), keepalive:true }).catch(()=>{ cloudDirty=true; }); }catch(e){}
 }
 // Read brain-game sessions and tick the mind habit. Local only: save() syncs it the normal way.
 async function pullBrain(){
@@ -4728,7 +4911,8 @@ async function doLogin(){
 function doLogout(){
   // The brain site copies this session; sign it out too so the next person does not play as this account.
   try{ const b=JSON.parse(localStorage.getItem("brainGames.session")||"null"); if(session && b && b.uid===session.uid){ localStorage.removeItem("brainGames.session"); localStorage.removeItem("brainGames.profile"); } }catch(e){}
-  session=null; shopReady=true; localStorage.removeItem(SESSION_KEY); clearTimeout(cloudTimer);
+  session=null; shopReady=true; cloudDirty=false; localStorage.removeItem(SESSION_KEY); clearTimeout(cloudTimer);
+  try{ sessionStorage.removeItem(CHAT_UI_KEY); }catch(e){}
   authEl("usersOverlay").classList.remove("on");
   openAuth();
 }
@@ -4748,9 +4932,16 @@ function startApp(){
   updateAccountUI();
   maybeStartTour();   // signed out: now; signed in: waits for the pull below (celebrateReady)
   maybeShowWeekly();
+  const ui=readChatUi();
+  if(ui.open && ui.userId===user().id && cloudEnabled() && session && profile().coachOn!==false) openChat(true);
   if(cloudEnabled() && session){
     pullRemote().then(()=>{ maybeStartTour(); maybeShowMeetCoach(); maybeShowWeekly(); });   // after the pull, so an intro/tour done on another device counts
-    if(!focusHooked){ window.addEventListener("focus", pullRemote); focusHooked=true; }
+    if(!focusHooked){
+      window.addEventListener("focus", pullRemote);
+      window.addEventListener("pagehide", flushCloudSync);
+      document.addEventListener("visibilitychange", ()=>{ if(document.visibilityState==="hidden") flushCloudSync(); });
+      focusHooked=true;
+    }
   }
 }
 function boot(){

@@ -2,14 +2,17 @@
 // into short written text with an open-weight model on Cloudflare Workers AI
 // (the `AI` binding), so no API key ships in the public page.
 
-// Gemma 4 26B A4B: best Spanish and instruction following of the Workers AI
-// models tried on these prompts, and among the cheapest per token.
+// Qwen 3.8 27B handles coach chat (stronger reasoning and action discipline at
+// low daily volume); Gemma 4 26B A4B handles daily notes, weight breakdowns,
+// and acts as the automatic silent fallback for chat.
 import { KNOWLEDGE } from "./knowledge.js";
 
-const MODEL = "@cf/google/gemma-4-26b-a4b-it";
+const DEFAULT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
+const CHAT_MODEL = "@cf/qwen/qwen3.8-27b";
 const MAX_BODY_BYTES = 40000;
 const DAILY_LIMITS = { weight: 20, note: 3, chat: 30 };
 const MAX_CHAT_MESSAGES = 10;
+const PROFILE_FIELDS = new Set(["likes", "avoids", "tone", "activity"]);
 
 const SYSTEM = `You explain a person's weight change between two weigh-ins, inside their personal food-tracking app.
 
@@ -47,10 +50,26 @@ const NOTE_SCHEMA = {
   additionalProperties: false,
 };
 
+const ACTION_SCHEMA = {
+  type: "object",
+  properties: {
+    type: { type: "string", enum: ["none", "set_targets", "remember_fact", "set_goal", "update_profile"] },
+    goal: { type: "string", enum: ["", "lean", "bulk"] },
+    p: { type: "integer" },
+    c: { type: "integer" },
+    f: { type: "integer" },
+    fact: { type: "string" },
+    field: { type: "string", enum: ["", "likes", "avoids", "tone", "activity"] },
+    value: { type: "string" },
+  },
+  required: ["type", "goal", "p", "c", "f", "fact", "field", "value"],
+  additionalProperties: false,
+};
+
 const CHAT_SCHEMA = {
   type: "object",
-  properties: { reply: { type: "string" }, remember: { type: "string" } },
-  required: ["reply", "remember"],
+  properties: { reply: { type: "string" }, action: ACTION_SCHEMA },
+  required: ["reply", "action"],
   additionalProperties: false,
 };
 
@@ -80,27 +99,32 @@ ${COACH_RULES}`;
 
 const CHAT_SYSTEM = `You are the coach inside a personal food-tracking app that also scores how brain-friendly the week's eating is. You answer the person's questions about their food, week, and goals.
 
-The first user message begins with a JSON summary the app calculated: profile, this week's brain-food bar and missing categories, streak, level, points to the next level, average calories and protein over this week's completed days (Monday to yesterday; null when none) against targets, "today" (calories and protein eaten so far today, a partial day: never judge it as a full day), and yesterday's meals. Use it to ground your answers.
+The first user message begins with a JSON summary the app calculated: profile, this week's brain-food bar and missing categories, streak, level, points to the next level, average calories and protein over this week's completed days (Monday to yesterday; null when none) against targets, active goal ("lean" or "bulk"), full macro targets (protein, carbs, fat, calories), latest weight in kg (when logged), "today" (calories and protein eaten so far today, a partial day: never judge it as a full day), and yesterday's meals. Use it to ground your answers.
 
 Length: quick questions get 2-4 sentences; questions asking to explain something (a condition, a symptom, the evidence for a food or habit) can use up to about 200 words. Plain prose; a short list only when it genuinely helps.
 
 ${COACH_RULES}
 
-Memory:
-- "remember" is "" unless the person has just revealed a LASTING fact about themselves that would help future coaching and is not already in "profile" (including profile.memory). Then put that fact in "remember" so the app can ask them to confirm it.
-- Good: ongoing symptoms or conditions they describe (trouble sleeping, hot flushes, constipation, joint pain), diagnoses they state, allergies and intolerances, strong likes and dislikes, routines (night shifts, trains 3 times a week), personal goals, family history, medications they take (as a plain fact).
-- Lasting means: they say it has gone on for weeks or longer, happens most days, or is a stable trait (allergy, diagnosis, routine, medication, family history). One day or a vague feeling is not lasting.
-- Judge by what they reveal about themselves, not by what they ask: a question about food often comes with a lasting fact, and then you still propose it. Examples: "Llevo meses durmiendo mal, ¿qué ceno?" → "Le cuesta dormir". "Tengo sofocos casi todos los días, ¿qué como?" → "Tiene sofocos casi a diario". "I'm allergic to nuts, what can I snack on?" → "Allergic to nuts". "What has more protein?" → "". "Hoy estoy cansada, ¿qué meriendo?" → "".
-- Never: questions that reveal nothing lasting about them (what has more protein, a recipe), a passing mood or a single bad day, facts about other people that do not affect them, anything you would have to infer or guess (never turn "I'm always tired" into a condition).
-- Write it as a short fact in the language given by "lang", third person without a name, at most 60 characters, for example "Struggles to sleep" or "Le cuesta dormir". At most one per reply; otherwise "".
-- Do not ask in your reply whether to remember it: the app shows a confirmation card.
+Actions:
+- Every reply includes an "action" object. Set unused strings to "" and unused numbers to 0.
+- Use type "none" unless you are proposing one clear change below. At most one action per reply.
+- Honesty rule: you can ONLY change macro targets, goal, or profile settings by emitting the matching action below. Never tell the person you already changed a setting; when you emit an action, tell them they can tap the button below to apply it. If you do not emit an action, never promise to change the app for them.
+- "set_targets": use when the person asks to adjust their daily macro targets (protein, carbs, fat, or calories) or agrees to a change you discussed. Set goal to "lean" or "bulk" (matching their active goal unless they asked for the other), and set positive integer grams for p, c, and f. Keep total calories at least 1200 kcal, carbs at least 60 g, protein at least 50 g, and fat at least 30 g (or 0.6 g/kg).
+- "set_goal": use when the person wants to switch their active goal between "lean" and "bulk". Set goal to the new goal.
+- "update_profile": use when the person explicitly asks to change one About me setting. Set field to "likes", "avoids", "tone" ("cheer" or "straight"), or "activity" ("sedentary", "light", "moderate", "active", "very") and set value.
+- "remember_fact": use when the person has just revealed a LASTING fact about themselves that would help future coaching and is not already in "profile" (including profile.memory). Put that fact in "fact" so the app can ask them to confirm it.
+  - Good: ongoing symptoms or conditions they describe (trouble sleeping, hot flushes, constipation, joint pain), diagnoses they state, allergies and intolerances, strong likes and dislikes, routines (night shifts, trains 3 times a week), personal goals, family history, medications they take (as a plain fact).
+  - Lasting means: they say it has gone on for weeks or longer, happens most days, or is a stable trait (allergy, diagnosis, routine, medication, family history). One day or a vague feeling is not lasting.
+  - Judge by what they reveal about themselves, not by what they ask: a question about food often comes with a lasting fact, and then you still propose it. Examples: "Llevo meses durmiendo mal, ¿qué ceno?" → "Le cuesta dormir". "Tengo sofocos casi todos los días, ¿qué como?" → "Tiene sofocos casi a diario". "I'm allergic to nuts, what can I snack on?" → "Allergic to nuts". "What has more protein?" → type "none". "Hoy estoy cansada, ¿qué meriendo?" → type "none".
+  - Never: questions that reveal nothing lasting about them (what has more protein, a recipe), a passing mood or a single bad day, facts about other people that do not affect them, anything you would have to infer or guess (never turn "I'm always tired" into a condition).
+  - Write it as a short fact in the language given by "lang", third person without a name, at most 60 characters, for example "Struggles to sleep" or "Le cuesta dormir". Do not ask in your reply whether to remember it: the app shows a confirmation card.
 
 ${KNOWLEDGE}`;
 
 const PROMPTS = {
   weight: { system: SYSTEM, schema: WEIGHT_SCHEMA, maxTokens: 2000 },
-  note: { system: NOTE_SYSTEM, schema: NOTE_SCHEMA, maxTokens: 400 },
-  chat: { system: CHAT_SYSTEM, schema: CHAT_SCHEMA, maxTokens: 900 },
+  note: { system: NOTE_SYSTEM, schema: NOTE_SCHEMA, maxTokens: 500 },
+  chat: { system: CHAT_SYSTEM, schema: CHAT_SCHEMA, maxTokens: 1600, fallbackMaxTokens: 1200 },
 };
 
 function cors(origin, env) {
@@ -189,27 +213,68 @@ function buildRequest(kind, body) {
   return { messages: turns };
 }
 
-// Thinking off: Gemma reasons by default, which is ~3x slower and ~4x the tokens,
-// and the facts are precomputed, so this is plain writing.
-const defaultGenerate = (env) => async ({ system, messages, schema, maxTokens }) => {
-  const out = await env.AI.run(MODEL, {
+function modelParams(model, maxTokens) {
+  const base = { max_completion_tokens: maxTokens, temperature: 0.6 };
+  if (model.includes("gemma-4")) return { ...base, chat_template_kwargs: { enable_thinking: false } };
+  if (model.includes("qwen3.8")) return { ...base, reasoning_effort: "low" };
+  return base;
+}
+
+const defaultGenerate = (env) => async ({ model, system, messages, schema, maxTokens }) => {
+  const out = await env.AI.run(model, {
     messages: [{ role: "system", content: system }, ...messages],
     response_format: { type: "json_schema", json_schema: { name: "out", schema, strict: true } },
-    chat_template_kwargs: { enable_thinking: false },
-    max_completion_tokens: maxTokens,
-    temperature: 0.6,
+    ...modelParams(model, maxTokens),
   });
   const choice = out?.choices?.[0];
   return { text: choice?.message?.content || "", finish: choice?.finish_reason };
 };
 
-// deps.verifyToken(token, env) -> username|null; deps.generate({system, messages, schema, maxTokens}) -> {text, finish}.
-// Both default to the real implementations (tests inject fakes).
-function chatResult(out, remaining) {
-  const remember = typeof out.remember === "string" ? out.remember.trim().slice(0, 80).trim() : "";
-  return { reply: out.reply, remaining, ...(remember ? { remember } : {}) };
+function normalizeAction(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  if (raw.type === "remember_fact") {
+    const fact = typeof raw.fact === "string" ? raw.fact.trim().slice(0, 80).trim() : "";
+    return fact ? { type: "remember_fact", fact } : null;
+  }
+  if (raw.type === "set_targets") {
+    const p = Math.round(Number(raw.p)), c = Math.round(Number(raw.c)), f = Math.round(Number(raw.f));
+    if (!(p > 0 && c > 0 && f > 0)) return null;
+    const goal = raw.goal === "bulk" ? "bulk" : raw.goal === "lean" ? "lean" : "";
+    return goal ? { type: "set_targets", goal, p, c, f } : { type: "set_targets", p, c, f };
+  }
+  if (raw.type === "set_goal") {
+    return raw.goal === "lean" || raw.goal === "bulk" ? { type: "set_goal", goal: raw.goal } : null;
+  }
+  if (raw.type === "update_profile") {
+    const field = typeof raw.field === "string" ? raw.field.trim() : "";
+    const value = typeof raw.value === "string" ? raw.value.trim().slice(0, 200).trim() : "";
+    return PROFILE_FIELDS.has(field) && value ? { type: "update_profile", field, value } : null;
+  }
+  return null;
 }
 
+function parseOutput(kind, text, remaining) {
+  const out = JSON.parse(text);
+  if (!out || typeof out !== "object") throw new SyntaxError("not an object");
+  if (kind === "note") {
+    if (typeof out.note !== "string" || !out.note.trim()) throw new SyntaxError("empty note");
+    return { note: out.note, tip: typeof out.tip === "string" ? out.tip : "" };
+  }
+  if (kind === "chat") {
+    if (typeof out.reply !== "string" || !out.reply.trim()) throw new SyntaxError("empty reply");
+    const action = normalizeAction(out.action);
+    const legacyRemember = !action && typeof out.remember === "string" ? out.remember.trim().slice(0, 80).trim() : "";
+    const remember = action && action.type === "remember_fact" ? action.fact : legacyRemember;
+    return { reply: out.reply, remaining, ...(action ? { action } : {}), ...(remember ? { remember } : {}) };
+  }
+  if (typeof out.headline !== "string" || !out.headline.trim() || typeof out.summary !== "string" || !Array.isArray(out.points)) {
+    throw new SyntaxError("bad weight output");
+  }
+  return { headline: out.headline, summary: out.summary, points: out.points.slice(0, 6) };
+}
+
+// deps.verifyToken(token, env) -> username|null; deps.generate({model, system, messages, schema, maxTokens}) -> {text, finish}.
+// Both default to the real implementations (tests inject fakes).
 export async function handle(request, env, deps = {}) {
   const verifyToken = deps.verifyToken || usernameFromToken;
   const generate = deps.generate || defaultGenerate(env);
@@ -220,7 +285,7 @@ export async function handle(request, env, deps = {}) {
   const token = (request.headers.get("Authorization") || "").replace(/^Bearer /, "");
   const username = token ? await verifyToken(token, env) : null;
   const allowed = env.ALLOWED_USERS.split(",").map((s) => s.trim().toLowerCase());
-  if (!username || !allowed.includes(username)) return json({ error: "unauthorized" }, 401, headers);
+  if (!username || !allowed.includes(username.toLowerCase())) return json({ error: "unauthorized" }, 401, headers);
 
   const raw = await request.text();
   if (raw.length > MAX_BODY_BYTES) return json({ error: "too_large" }, 413, headers);
@@ -241,22 +306,41 @@ export async function handle(request, env, deps = {}) {
   if (cap.left <= 0) return json({ error: "daily_limit" }, 429, headers);
 
   const prompt = PROMPTS[kind];
-  try {
-    const { text, finish } = await generate({ system: prompt.system, messages: built.messages, schema: prompt.schema, maxTokens: prompt.maxTokens });
-    if (finish === "length") return json({ error: "truncated" }, 502, headers);
+  const fallbackModel = env.DEFAULT_MODEL || DEFAULT_MODEL;
+  const primaryModel = kind === "chat" ? (env.CHAT_MODEL || CHAT_MODEL) : fallbackModel;
+  const attempts =
+    kind === "chat" && primaryModel !== fallbackModel
+      ? [{ model: primaryModel, maxTokens: prompt.maxTokens }, { model: fallbackModel, maxTokens: prompt.fallbackMaxTokens }]
+      : [{ model: primaryModel, maxTokens: prompt.maxTokens }];
 
-    const out = JSON.parse(text);
-    const result =
-      kind === "note" ? { note: out.note, tip: out.tip }
-      : kind === "chat" ? chatResult(out, cap.left - 1)
-      : { headline: out.headline, summary: out.summary, points: out.points.slice(0, 6) };
-    await cap.use();
-    return json(result, 200, headers);
-  } catch (error) {
-    if (error instanceof SyntaxError) return json({ error: "bad_model_output" }, 502, headers);
-    console.error("model error", error?.message || error); // visible in `wrangler tail`
-    return json({ error: "upstream" }, 502, headers);
+  let lastError = "upstream";
+  for (let i = 0; i < attempts.length; i++) {
+    const attempt = attempts[i];
+    try {
+      const { text, finish } = await generate({
+        model: attempt.model,
+        system: prompt.system,
+        messages: built.messages,
+        schema: prompt.schema,
+        maxTokens: attempt.maxTokens,
+      });
+      if (finish === "length") {
+        lastError = "truncated";
+        continue;
+      }
+      const result = parseOutput(kind, text, cap.left - 1);
+      await cap.use();
+      return json(result, 200, headers);
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        lastError = "bad_model_output";
+      } else {
+        lastError = "upstream";
+        console.error("model error", attempt.model, error?.message || error); // visible in `wrangler tail`
+      }
+    }
   }
+  return json({ error: lastError }, 502, headers);
 }
 
 export default {

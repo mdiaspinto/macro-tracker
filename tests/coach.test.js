@@ -36,17 +36,18 @@ test("summary: shape and values for a fixture user", () => {
   assert.equal(s.level, lv.level.id);
   assert.equal(s.toNext, lv.toNext);
   // Mon 665 kcal / 50 g, Tue 330 kcal / 20 g (what-if cake and last week's steak excluded)
-  assert.deepEqual(s.macros, { avgKcal: 498, kcalTarget: 1650, avgProtein: 35, proteinTarget: 100 });
+  assert.deepEqual(s.macros, { goal: "lean", avgKcal: 498, kcalTarget: 1650, avgProtein: 35, proteinTarget: 100, carbsTarget: 200, fatTarget: 50, weightKg: null });
   assert.deepEqual(s.yesterday, ["Lentil soup"]);
   assert.deepEqual(s.today, { kcal: 0, protein: 0 });
 });
 
 test("summary: weekly averages cover Monday..yesterday; today's partial day is separate", () => {
   const u = fixture();
+  u.weights = { "2026-11-08": 64.2, "2026-11-10": 63.8, "2026-11-12": 62.0 };
   u.days[TODAY] = [meal("Toast", { ap: 10, ac: 30, af: 5 }), meal("What if", { eaten: false, ap: 99 })];
   const s = Coach.summary(u, TODAY, u.profile);
   // still Mon 665/50 and Tue 330/20 only; today's 205 kcal / 10 g reported on its own
-  assert.deepEqual(s.macros, { avgKcal: 498, kcalTarget: 1650, avgProtein: 35, proteinTarget: 100 });
+  assert.deepEqual(s.macros, { goal: "lean", avgKcal: 498, kcalTarget: 1650, avgProtein: 35, proteinTarget: 100, carbsTarget: 200, fatTarget: 50, weightKg: 63.8 });
   assert.deepEqual(s.today, { kcal: 205, protein: 10 });
 });
 
@@ -94,13 +95,13 @@ test("summary: empty user doesn't throw", () => {
     assert.equal(s.streak, 0);
     assert.equal(s.level, "sprout");
     assert.deepEqual(s.yesterday, []);
-    assert.deepEqual(s.macros, { avgKcal: null, kcalTarget: null, avgProtein: null, proteinTarget: null });
+    assert.deepEqual(s.macros, { goal: "lean", avgKcal: null, kcalTarget: null, avgProtein: null, proteinTarget: null, carbsTarget: null, fatTarget: null, weightKg: null });
     assert.deepEqual(s.today, { kcal: 0, protein: 0 });
     assert.equal(s.week.missing.length, 13);
   }
 });
 
-test("mergeCoach: notes by date with primary winning; chat from the later date, primary on tie", () => {
+test("mergeCoach: notes by date with primary winning; chat keeps richer history and respects resetAt", () => {
   const a = { notes: { "2026-11-10": { note: "A10", tip: "" }, "2026-11-11": { note: "A11", tip: "" } },
               chat: { date: "2026-11-10", messages: [{ role: "user", text: "a" }] } };
   const b = { notes: { "2026-11-09": { note: "B9", tip: "" }, "2026-11-11": { note: "B11", tip: "" } },
@@ -112,8 +113,22 @@ test("mergeCoach: notes by date with primary winning; chat from the later date, 
   assert.equal(Coach.mergeCoach(b, { chat: { date: "2026-11-11", messages: [] } }).chat.messages[0].text, "b");
   assert.equal(Coach.mergeCoach(undefined, b).chat.messages[0].text, "b");
   assert.deepEqual(Coach.mergeCoach(undefined, undefined), { notes: {} });
-  // Firebase drops empty arrays: a chat without messages is still a chat
-  assert.equal(Coach.mergeCoach({ chat: { date: "2026-11-12" } }, b).chat.date, "2026-11-12");
+  // Same-day tie: longer history wins even when it lives on secondary (prevents refresh/login loss)
+  const shortLocal = { chat: { date: "2026-11-11", messages: [{ role: "user", text: "q1" }] } };
+  const longerRemote = { chat: { date: "2026-11-11", messages: [{ role: "user", text: "q1" }, { role: "assistant", text: "a1", action: { type: "set_goal", goal: "bulk" } }] } };
+  assert.equal(Coach.mergeCoach(shortLocal, longerRemote).chat.messages.length, 2);
+  // Answered actionState on prefix side survives when merged with longer side
+  const answeredShort = { chat: { date: "2026-11-11", messages: [{ role: "user", text: "q1" }, { role: "assistant", text: "a1", remember: "Tea", rememberState: "saved" }] } };
+  const longerUnanswered = { chat: { date: "2026-11-11", messages: [{ role: "user", text: "q1" }, { role: "assistant", text: "a1", remember: "Tea" }, { role: "user", text: "q2" }] } };
+  const mergedPrefix = Coach.mergeCoach(answeredShort, longerUnanswered);
+  assert.equal(mergedPrefix.chat.messages.length, 3);
+  assert.equal(mergedPrefix.chat.messages[1].rememberState, "saved");
+  // Newer explicit New chat reset clears older thread; newer message after reset wins
+  const reset = { chat: { date: "2026-11-11", messages: [], updatedAt: 2000, resetAt: 2000 } };
+  const oldChat = { chat: { date: "2026-11-11", messages: [{ role: "user", text: "old" }], updatedAt: 1000 } };
+  assert.deepEqual(Coach.mergeCoach(oldChat, reset).chat.messages, []);
+  const newerChat = { chat: { date: "2026-11-11", messages: [{ role: "user", text: "new" }], updatedAt: 3000 } };
+  assert.equal(Coach.mergeCoach(reset, newerChat).chat.messages[0].text, "new");
 });
 
 test("classify: maps Worker responses to ok / unavailable / capped / error", () => {
@@ -300,6 +315,90 @@ test("send: the request carries memory inside summary.profile", async () => {
   stubFetch(async (url, o) => { sent = JSON.parse(o.body); return { status: 200, json: async () => ({ reply: "r", remaining: 1 }) }; });
   await Coach.send(u, TODAY, "hello");
   assert.deepEqual(sent.summary.profile.memory, ["Allergic to nuts"]);
+});
+
+// ---- standardized coach actions & refresh persistence ----
+test("chatFor persists across midnight; clearChat resets with resetAt; hasUnanswered detects mid-flight reload", () => {
+  const u = fixture();
+  u.coach = { notes: {}, chat: { date: "2026-11-10", updatedAt: 100, messages: [{ role: "user", text: "Still here?" }] } };
+  assert.equal(Coach.chatFor(u, "2026-11-11").length, 1);
+  assert.equal(Coach.hasUnanswered(Coach.chatFor(u, "2026-11-11")), true);
+  assert.equal(Coach.hasUnanswered([{ role: "user", text: "a" }, { role: "assistant", text: "b" }]), false);
+  assert.equal(Coach.hasUnanswered([]), false);
+  Coach.clearChat(u, "2026-11-11", 500);
+  assert.deepEqual(Coach.chatFor(u, "2026-11-11"), []);
+  assert.equal(u.coach.chat.resetAt, 500);
+});
+
+test("validateAction & applyAction: set_targets enforces Adapt safety floors and bumps adaptive.at", () => {
+  const u = fixture();
+  u.weights = { "2026-11-10": 65 }; // fat floor = ceil(65 * 0.6) = 39 g
+  // Valid change
+  const ok = Coach.validateAction(u, { type: "set_targets", goal: "lean", p: 120, c: 170, f: 45 }, u.profile);
+  assert.equal(ok.ok, true);
+  assert.deepEqual(ok.action, { type: "set_targets", goal: "lean", p: 120, c: 170, f: 45 });
+  // Unsafe below 1200 kcal
+  assert.equal(Coach.validateAction(u, { type: "set_targets", goal: "lean", p: 90, c: 60, f: 39 }, u.profile).ok, false);
+  // Carbs below 60 g
+  assert.equal(Coach.validateAction(u, { type: "set_targets", goal: "lean", p: 150, c: 50, f: 60 }, u.profile).ok, false);
+  // Fat below 0.6 g/kg (39 g for 65 kg)
+  assert.equal(Coach.validateAction(u, { type: "set_targets", goal: "lean", p: 140, c: 200, f: 35 }, u.profile).ok, false);
+  // Protein below 50 g
+  assert.equal(Coach.validateAction(u, { type: "set_targets", goal: "lean", p: 40, c: 220, f: 50 }, u.profile).ok, false);
+  // Unchanged target is rejected
+  assert.equal(Coach.validateAction(u, { type: "set_targets", goal: "lean", p: 100, c: 200, f: 50 }, u.profile).ok, false);
+
+  const applied = Coach.applyAction(u, ok.action, u.profile, 9999);
+  assert.equal(applied.status, "applied");
+  assert.deepEqual(u.targets.lean, { p: 120, c: 170, f: 45 });
+  assert.equal(u.adaptive.at, 9999);
+});
+
+test("validateAction & applyAction: set_goal, update_profile, and remember_fact", () => {
+  const u = fixture();
+  assert.equal(Coach.validateAction(u, { type: "set_goal", goal: "lean" }, u.profile).ok, false);
+  const sg = Coach.validateAction(u, { type: "set_goal", goal: "bulk" }, u.profile);
+  assert.equal(sg.ok, true);
+  assert.equal(Coach.applyAction(u, sg.action, u.profile, 100).status, "applied");
+  assert.equal(u.goal, "bulk");
+
+  assert.equal(Coach.validateAction(u, { type: "update_profile", field: "notes", value: "hack" }, u.profile).ok, false);
+  assert.equal(Coach.validateAction(u, { type: "update_profile", field: "tone", value: "rude" }, u.profile).ok, false);
+  const up = Coach.validateAction(u, { type: "update_profile", field: "avoids", value: "shellfish" }, u.profile);
+  assert.equal(up.ok, true);
+  const resUp = Coach.applyAction(u, up.action, u.profile, 101);
+  assert.equal(resUp.status, "applied");
+  assert.deepEqual(resUp.profilePatch, { avoids: "shellfish" });
+
+  const rf = Coach.validateAction(u, { type: "remember_fact", fact: "Walks every morning" }, u.profile);
+  assert.equal(rf.ok, true);
+  const resRf = Coach.applyAction(u, rf.action, u.profile, 102);
+  assert.equal(resRf.status, "added");
+  assert.deepEqual(resRf.profilePatch.memory, ["Walks every morning"]);
+});
+
+test("actionOf and pendingAction handle typed actions and legacy remember", () => {
+  const ms = [
+    { role: "assistant", text: "a", remember: "Old fact" },
+    { role: "user", text: "q" },
+    { role: "assistant", text: "b", action: { type: "set_targets", goal: "lean", p: 115, c: 190, f: 48 } },
+  ];
+  assert.deepEqual(Coach.actionOf(ms[0]), { type: "remember_fact", fact: "Old fact" });
+  assert.equal(Coach.pendingAction(ms), 2);
+  ms[2].actionState = "applied";
+  assert.equal(Coach.pendingAction(ms), -1);
+});
+
+test("send: stores validated action on assistant message and drops unsafe set_targets", async () => {
+  const u = fixture();
+  u.id = "act1";
+  stubFetch(reply(200, { reply: "Updated plan", remaining: 5, action: { type: "set_targets", goal: "lean", p: 120, c: 180, f: 45 } }));
+  await Coach.send(u, TODAY, "Raise my protein");
+  assert.deepEqual(Coach.chatFor(u, TODAY)[1].action, { type: "set_targets", goal: "lean", p: 120, c: 180, f: 45 });
+
+  stubFetch(reply(200, { reply: "Very low", remaining: 4, action: { type: "set_targets", goal: "lean", p: 60, c: 40, f: 20 } }));
+  await Coach.send(u, TODAY, "Crash diet");
+  assert.equal(Coach.chatFor(u, TODAY)[3].action, undefined);
 });
 
 // "unavailable" sticks until the next init(), so this test re-inits when done and can sit anywhere.

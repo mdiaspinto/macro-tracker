@@ -71,6 +71,8 @@ const Adapt = (() => {
     return (b.at || 0) > (a.at || 0) ? b : a;
   }
 
-  return { weekKey, due, week, plan, mergeAdaptive, kcal };
+  const LIMITS = { FLOOR_KCAL, CARB_MIN, FAT_MIN, P_MIN };
+
+  return { weekKey, due, week, plan, mergeAdaptive, kcal, LIMITS };
 })();
 if (typeof module !== "undefined") module.exports = Adapt; else window.Adapt = Adapt;
