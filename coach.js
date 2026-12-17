@@ -1,19 +1,31 @@
-// AI coach: the compact summary the Worker sees (pure), the daily note and the chat requests. No DOM.
+// AI coach: the compact summary the Worker sees (pure), standardized action validation, daily note, and chat requests. No DOM.
 const Coach = (() => {
   const B = typeof require !== "undefined" ? require("./brain.js") : window.Brain;
   const G = typeof require !== "undefined" ? require("./game.js") : window.Game;
+  const A = typeof require !== "undefined" ? require("./adapt.js") : (typeof window !== "undefined" ? window.Adapt : null);
+  const LIMITS = (A && A.LIMITS) || { FLOOR_KCAL: 1200, CARB_MIN: 60, FAT_MIN: 0.6, P_MIN: 1.6 };
   const parseDate = s => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
   const fmtDate = d => d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
   const addDays = (s, n) => { const d = parseDate(s); d.setDate(d.getDate() + n); return fmtDate(d); };
   const eatenMeals = (user, date) => { const v = user && user.days && user.days[date]; return Array.isArray(v) ? v.filter(m => m && m.eaten === true) : []; };
   const langOf = user => (user && user.lang === "es" ? "es" : "en");
-  const NOTE_DAYS = 14, CHAT_SENT = 10, MEMORY_MAX = 15, DECLINED_MAX = 30, FACT_LEN = 80;
+  const goalOf = user => (user && user.goal === "bulk" ? "bulk" : "lean");
+  const NOTE_DAYS = 14, CHAT_SENT = 10, MEMORY_MAX = 15, DECLINED_MAX = 30, FACT_LEN = 80, FETCH_MS = 45000;
+  const TONES = ["cheer", "straight"], ACTIVITIES = ["sedentary", "light", "moderate", "active", "very"];
+
+  function latestWeight(user, today) {
+    const w = user && user.weights;
+    if (!w || typeof w !== "object") return null;
+    const keys = Object.keys(w).filter(d => (!today || d <= today) && Number(w[d]) > 0).sort();
+    return keys.length ? Number(w[keys[keys.length - 1]]) : null;
+  }
 
   // Remembered facts (profile.memory) and ones the person said no to (profile.memoryDeclined).
   const list = v => (Array.isArray(v) ? v.filter(x => typeof x === "string" && x.trim()) : []);
   const normFact = text => String(text == null ? "" : text).normalize("NFD").replace(/[\u0300-\u036f]/g, "")
     .toLowerCase().replace(/\s+/g, " ").trim().replace(/^[\s¡¿"']+/, "").replace(/[\s.,;:!?…"'¡¿]+$/, "");
   const cleanFact = text => String(text == null ? "" : text).replace(/\s+/g, " ").trim().slice(0, FACT_LEN).trim();
+  const cleanText = (text, max) => String(text == null ? "" : text).replace(/\s+/g, " ").trim().slice(0, max).trim();
   const has = (arr, text) => { const n = normFact(text); return arr.some(x => normFact(x) === n); };
   function canSuggest(profile, text) {
     const p = profile || {}, mem = list(p.memory);
@@ -47,18 +59,126 @@ const Coach = (() => {
     const p = profile || {}, n = normFact(text), stored = list(p.memory).filter(x => normFact(x) === n)[0];
     return { memory: removeMemory(p, text), memoryDeclined: declineMemory(p, stored || text) };
   }
-  // A card's half-edited draft survives a re-render only for the same user, day, message and fact.
+  // A card's half-edited draft survives a re-render only for the same user, day, message and action.
   const draftKey = (user, today, i, fact) => [user && user.id, today, i, normFact(fact)].join("|");
+  const actionDraftKey = (user, i, action) => {
+    const a = action || {};
+    const sig = a.type === "remember_fact" ? normFact(a.fact)
+      : a.type === "set_targets" ? [a.goal, a.p, a.c, a.f].join(",")
+      : a.type === "set_goal" ? a.goal
+      : a.type === "update_profile" ? [a.field, normFact(a.value)].join(":") : "";
+    return [user && user.id, i, a.type || "", sig].join("|");
+  };
   const keepDraft = (prev, next) => typeof prev === "string" && typeof next === "string" && prev === next;
   const canRemember = draft => !!cleanFact(draft);
+
+  // Standardized coach action contract: the model proposes, deterministic code validates against safety rules.
+  function actionOf(msg) {
+    if (!msg || typeof msg !== "object") return null;
+    if (msg.action && typeof msg.action === "object" && typeof msg.action.type === "string") return msg.action;
+    if (typeof msg.remember === "string" && msg.remember.trim()) return { type: "remember_fact", fact: msg.remember };
+    return null;
+  }
+  const isAnswered = m => !!(m && (m.actionState || m.rememberState));
+
+  function validateAction(user, raw, prof) {
+    if (!raw || typeof raw !== "object") return { ok: false, reason: "missing" };
+    const u = user || {}, p = prof || u.profile || {};
+    if (raw.type === "remember_fact") {
+      const fact = cleanFact(raw.fact);
+      if (!canSuggest(p, fact)) return { ok: false, reason: "cannot_suggest" };
+      return { ok: true, action: { type: "remember_fact", fact } };
+    }
+    if (raw.type === "set_targets") {
+      const goal = raw.goal === "bulk" ? "bulk" : raw.goal === "lean" ? "lean" : goalOf(u);
+      const pr = Math.round(Number(raw.p)), c = Math.round(Number(raw.c)), f = Math.round(Number(raw.f));
+      if (!Number.isFinite(pr) || !Number.isFinite(c) || !Number.isFinite(f)) return { ok: false, reason: "nan" };
+      const kg = latestWeight(u);
+      const fatMin = Math.max(30, kg ? Math.ceil(kg * LIMITS.FAT_MIN) : 30);
+      const kcal = pr * 4 + c * 4 + f * 9;
+      if (pr < 50 || pr > 350) return { ok: false, reason: "protein_bounds" };
+      if (c < LIMITS.CARB_MIN || c > 700) return { ok: false, reason: "carb_bounds" };
+      if (f < fatMin || f > 200) return { ok: false, reason: "fat_bounds" };
+      if (kcal < LIMITS.FLOOR_KCAL || kcal > 4500) return { ok: false, reason: "kcal_bounds" };
+      const cur = u.targets && u.targets[goal];
+      if (cur && Number(cur.p) === pr && Number(cur.c) === c && Number(cur.f) === f) return { ok: false, reason: "unchanged" };
+      return { ok: true, action: { type: "set_targets", goal, p: pr, c, f } };
+    }
+    if (raw.type === "set_goal") {
+      const goal = raw.goal === "bulk" || raw.goal === "lean" ? raw.goal : "";
+      if (!goal) return { ok: false, reason: "bad_goal" };
+      if (goal === goalOf(u)) return { ok: false, reason: "unchanged" };
+      return { ok: true, action: { type: "set_goal", goal } };
+    }
+    if (raw.type === "update_profile") {
+      const field = typeof raw.field === "string" ? raw.field.trim() : "";
+      if (field === "tone") {
+        const value = String(raw.value || "").trim();
+        if (TONES.indexOf(value) < 0) return { ok: false, reason: "bad_tone" };
+        if ((p.tone || "cheer") === value) return { ok: false, reason: "unchanged" };
+        return { ok: true, action: { type: "update_profile", field, value } };
+      }
+      if (field === "activity") {
+        const value = String(raw.value || "").trim();
+        if (ACTIVITIES.indexOf(value) < 0) return { ok: false, reason: "bad_activity" };
+        if (p.activity === value) return { ok: false, reason: "unchanged" };
+        return { ok: true, action: { type: "update_profile", field, value } };
+      }
+      if (field === "likes" || field === "avoids") {
+        const value = cleanText(raw.value, 200);
+        if (!value) return { ok: false, reason: "empty" };
+        if (normFact(p[field]) === normFact(value)) return { ok: false, reason: "unchanged" };
+        return { ok: true, action: { type: "update_profile", field, value } };
+      }
+      return { ok: false, reason: "bad_field" };
+    }
+    return { ok: false, reason: "unknown_type" };
+  }
+
+  function applyAction(user, raw, prof, now) {
+    const v = validateAction(user, raw, prof);
+    if (!v.ok) return { status: "invalid", reason: v.reason };
+    const a = v.action, p = prof || (user && user.profile) || {};
+    if (a.type === "set_targets") {
+      if (!user.targets || typeof user.targets !== "object") user.targets = {};
+      user.targets[a.goal] = { p: a.p, c: a.c, f: a.f };
+      // Bump adaptive.at so cross-device mergeUser keeps the new targets.
+      user.adaptive = Object.assign({}, user.adaptive, { at: now || Date.now() });
+      return { status: "applied", action: a };
+    }
+    if (a.type === "set_goal") {
+      user.goal = a.goal;
+      return { status: "applied", action: a };
+    }
+    if (a.type === "remember_fact") {
+      const r = saveFact(p, a.fact);
+      return { status: r.status, action: a, profilePatch: { memory: r.memory, memoryDeclined: r.memoryDeclined } };
+    }
+    if (a.type === "update_profile") {
+      return { status: "applied", action: a, profilePatch: { [a.field]: a.value } };
+    }
+    return { status: "invalid", reason: "unknown_type" };
+  }
+
   // Index of the latest suggestion if nobody has answered it yet, else -1 (older suggestions are never revived).
   function pendingRemember(messages) {
     const ms = Array.isArray(messages) ? messages : [];
     for (let i = ms.length - 1; i >= 0; i--) {   // no findLastIndex: older iPhones
       const m = ms[i];
-      if (m && m.role === "assistant" && m.remember) return m.rememberState ? -1 : i;
+      if (m && m.role === "assistant" && m.remember) return isAnswered(m) ? -1 : i;
     }
     return -1;
+  }
+  function pendingAction(messages) {
+    const ms = Array.isArray(messages) ? messages : [];
+    for (let i = ms.length - 1; i >= 0; i--) {
+      const m = ms[i];
+      if (m && m.role === "assistant" && actionOf(m)) return isAnswered(m) ? -1 : i;
+    }
+    return -1;
+  }
+  function hasUnanswered(messages) {
+    return Array.isArray(messages) && messages.length > 0 && messages[messages.length - 1] && messages[messages.length - 1].role === "user";
   }
 
   // prof defaults to user.profile; familyHistory (when false) and notes (when empty) are left out.
@@ -81,7 +201,7 @@ const Coach = (() => {
       if (x.n) { days++; kcal += x.kcal; protein += x.protein; }
     }
     const now = totals(today);
-    const t = u.targets && u.targets[u.goal];
+    const goal = goalOf(u), t = u.targets && u.targets[goal];
     return {
       profile: p,
       lang: langOf(u),
@@ -93,21 +213,65 @@ const Coach = (() => {
       level: lv.level.id,
       toNext: lv.toNext,
       macros: {
+        goal,
         avgKcal: days ? Math.round(kcal / days) : null,
         kcalTarget: t ? Math.round((Number(t.p) || 0) * 4 + (Number(t.c) || 0) * 4 + (Number(t.f) || 0) * 9) : null,
         avgProtein: days ? Math.round(protein / days) : null,
         proteinTarget: t ? Number(t.p) || 0 : null,
+        carbsTarget: t ? Number(t.c) || 0 : null,
+        fatTarget: t ? Number(t.f) || 0 : null,
+        weightKg: latestWeight(u, today),
       },
       today: { kcal: Math.round(now.kcal), protein: Math.round(now.protein) },
       yesterday: eatenMeals(u, addDays(today, -1)).map(m => String(m.name || "").trim()).filter(Boolean).slice(0, 8),
     };
   }
 
-  // Device merge: notes by date (primary wins per date); chat from the side with the later date (primary on tie).
+  function isPrefix(shorter, longer) {
+    if (shorter.length > longer.length) return false;
+    for (let i = 0; i < shorter.length; i++) {
+      const a = shorter[i], b = longer[i];
+      if (!a || !b || a.role !== b.role || a.text !== b.text) return false;
+    }
+    return true;
+  }
+  function mergePrefixStates(winner, other) {
+    const wm = Array.isArray(winner.messages) ? winner.messages : [];
+    const om = Array.isArray(other.messages) ? other.messages : [];
+    if (!om.length || !isPrefix(om, wm)) return winner;
+    const msgs = wm.map((m, i) => {
+      const o = om[i];
+      if (!o) return m;
+      const patch = {};
+      if (!m.actionState && o.actionState) patch.actionState = o.actionState;
+      if (!m.rememberState && o.rememberState) patch.rememberState = o.rememberState;
+      return Object.keys(patch).length ? Object.assign({}, m, patch) : m;
+    });
+    return Object.assign({}, winner, { messages: msgs });
+  }
+
+  // Device merge: notes by date (primary wins per date); chat respects explicit resetAt and keeps the richer history on tie.
   // Firebase drops empty objects/arrays, so anything missing counts as empty.
   function mergeCoach(primary, secondary) {
     const P = primary || {}, S = secondary || {}, out = { notes: Object.assign({}, S.notes, P.notes) };
-    const chat = !P.chat ? S.chat : !S.chat ? P.chat : String(S.chat.date || "") > String(P.chat.date || "") ? S.chat : P.chat;
+    let chat;
+    if (!P.chat) chat = S.chat;
+    else if (!S.chat) chat = P.chat;
+    else {
+      const pr = Number(P.chat.resetAt) || 0, sr = Number(S.chat.resetAt) || 0;
+      const pu = Number(P.chat.updatedAt) || 0, su = Number(S.chat.updatedAt) || 0;
+      if (sr > pu && sr >= pr) chat = S.chat;
+      else if (pr > su && pr >= sr) chat = P.chat;
+      else {
+        const pd = String(P.chat.date || ""), sd = String(S.chat.date || "");
+        const pm = Array.isArray(P.chat.messages) ? P.chat.messages : [];
+        const sm = Array.isArray(S.chat.messages) ? S.chat.messages : [];
+        if (sd > pd) chat = mergePrefixStates(S.chat, P.chat);
+        else if (pd > sd) chat = mergePrefixStates(P.chat, S.chat);
+        else if (sm.length > pm.length) chat = mergePrefixStates(S.chat, P.chat);
+        else chat = mergePrefixStates(P.chat, S.chat);
+      }
+    }
     if (chat) out.chat = chat;
     return out;
   }
@@ -141,22 +305,33 @@ const Coach = (() => {
     return user.coach;
   }
   function noteFor(user, today) { return (user && user.coach && user.coach.notes && user.coach.notes[today]) || null; }
-  function chatFor(user, today) {
+  // Conversation persists across midnight until the user starts a New chat.
+  function chatFor(user) {
     const c = user && user.coach && user.coach.chat;
-    return c && c.date === today && Array.isArray(c.messages) ? c.messages : [];
+    return c && Array.isArray(c.messages) ? c.messages : [];
+  }
+  function clearChat(user, today, now) {
+    const ts = now || Date.now();
+    coachOf(user).chat = { date: today, messages: [], updatedAt: ts, resetAt: ts };
   }
 
   async function post(kind, payload) {
+    const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => ctrl.abort(), FETCH_MS) : null;
     try {
-      const r = await fetch(cfg.url, {
+      const opts = {
         method: "POST",
         headers: { "Content-Type": "application/json", Authorization: "Bearer " + await cfg.getToken() },
         body: JSON.stringify(payload),
-      });
+      };
+      if (ctrl) opts.signal = ctrl.signal;
+      const r = await fetch(cfg.url, opts);
       const body = await r.json().catch(() => ({}));
       return { status: classify(kind, r.status, body), body };
     } catch (e) {
       return { status: "error", body: {} };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -175,8 +350,10 @@ const Coach = (() => {
 
   function todayChat(user, today) {
     const c = coachOf(user);
-    if (!c.chat || c.chat.date !== today) c.chat = { date: today, messages: [] };
+    if (!c.chat || typeof c.chat !== "object") c.chat = { date: today, messages: [], updatedAt: Date.now() };
     if (!Array.isArray(c.chat.messages)) c.chat.messages = [];
+    c.chat.date = today;
+    c.chat.updatedAt = Date.now();
     return c.chat;
   }
 
@@ -187,7 +364,7 @@ const Coach = (() => {
     if (!ready()) throw fail(unavailable ? "unavailable" : "error");
     if (capped.has(keyOf(user, today))) throw fail("capped");
     const chat = todayChat(user, today);
-    if (text) { chat.messages.push({ role: "user", text }); changed(); }
+    if (text) { chat.messages.push({ role: "user", text }); chat.updatedAt = Date.now(); changed(); }
     const res = await post("chat", { kind: "chat", lang: langOf(user), summary: summary(user, today, profOf(user)), messages: chat.messages.slice(-CHAT_SENT) });
     if (res.status !== "ok") {
       if (res.status === "unavailable") unavailable = true;
@@ -204,10 +381,17 @@ const Coach = (() => {
       throw fail(res.status);
     }
     const remaining = typeof res.body.remaining === "number" ? res.body.remaining : null;
-    const msg = { role: "assistant", text: res.body.reply }, fu = fresh(user);
-    const fact = typeof res.body.remember === "string" ? cleanFact(res.body.remember) : "";
-    if (fact && canSuggest(profOf(fu) || fu.profile, fact)) msg.remember = fact;
-    todayChat(fu, today).messages.push(msg);
+    const msg = { role: "assistant", text: res.body.reply }, fu = fresh(user), fp = profOf(fu) || fu.profile;
+    if (res.body.action && typeof res.body.action === "object") {
+      const v = validateAction(fu, res.body.action, fp);
+      if (v.ok) msg.action = v.action;
+    } else if (typeof res.body.remember === "string") {
+      const fact = cleanFact(res.body.remember);
+      if (fact && canSuggest(fp, fact)) msg.remember = fact;
+    }
+    const targetChat = todayChat(fu, today);
+    targetChat.messages.push(msg);
+    targetChat.updatedAt = Date.now();
     left[keyOf(user, today)] = remaining;
     changed();
     return { reply: res.body.reply, remaining };
@@ -217,6 +401,11 @@ const Coach = (() => {
   const isCapped = (user, today) => capped.has(keyOf(user, today));
   const remainingFor = (user, today) => { const n = left[keyOf(user, today)]; return typeof n === "number" ? n : null; };
 
-  return { summary, normFact, canSuggest, addMemory, removeMemory, declineMemory, saveFact, forgetFact, memoryOf: p => list((p || {}).memory), draftKey, keepDraft, canRemember, pendingRemember, mergeCoach, classify, init, noteFor, chatFor, ensureNote, send, available, isCapped, remainingFor };
+  return {
+    summary, normFact, canSuggest, addMemory, removeMemory, declineMemory, saveFact, forgetFact,
+    memoryOf: p => list((p || {}).memory), draftKey, actionDraftKey, keepDraft, canRemember,
+    actionOf, validateAction, applyAction, pendingRemember, pendingAction, hasUnanswered,
+    mergeCoach, classify, init, noteFor, chatFor, clearChat, ensureNote, send, available, isCapped, remainingFor,
+  };
 })();
 if (typeof module !== "undefined") module.exports = Coach; else window.Coach = Coach;
