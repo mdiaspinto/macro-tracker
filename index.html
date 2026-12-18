@@ -334,6 +334,9 @@
   .chat-mic.rec{background:color-mix(in srgb,var(--over) 16%,var(--panel));color:var(--over);border-color:color-mix(in srgb,var(--over) 55%,transparent);animation:micPulse 1.4s ease-in-out infinite}
   .chat-mic.rec .ic{width:16px;height:16px;fill:currentColor}
   .voice-dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--over);animation:micPulse 1.2s ease-in-out infinite}
+  .voice-meter{display:inline-flex;align-items:flex-end;gap:2px;height:16px}
+  .voice-meter span{width:3px;height:4px;border-radius:2px;background:var(--over);transition:height 80ms linear}
+  .voice-mic-name{font-size:12px;font-weight:500;color:var(--muted);max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   @keyframes micPulse{0%,100%{box-shadow:0 0 0 0 color-mix(in srgb,var(--over) 35%,transparent)}50%{box-shadow:0 0 0 6px color-mix(in srgb,var(--over) 0%,transparent)}}
   @media(prefers-reduced-motion:reduce){.chat-mic.rec,.voice-dot{animation:none}}
   .chat-head-actions{display:flex;align-items:center;gap:6px}
@@ -1471,7 +1474,7 @@
 <script src="brain.js?v=20261119"></script>
 <script src="game.js?v=20261119"></script>
 <script src="adapt.js?v=20261217"></script>
-<script src="coach.js?v=20261218d"></script>
+<script src="coach.js?v=20261218e"></script>
 <script src="shop.js?v=20261119"></script>
 <script src="demo.js?v=20261119"></script>
 <script src="tour.js?v=20261119"></script>
@@ -1714,7 +1717,7 @@ const T = {
     chatPending:"Your last message wasn't answered yet.",
     chatStop:"Stop", chatPaused:"Response paused.", chatUndo:"Undo", chatUndone:"Turn undone", chatUndoneReverted:"Turn undone and changes reverted",
     voiceMic:"Speak your question", voiceStop:"Stop recording", voiceListening:"Listening… {t}", voiceCancel:"Cancel",
-    voiceTranscribing:"Transcribing…", voiceEmpty:"Didn't catch that — try again.",
+    voiceTranscribing:"Transcribing…", voiceEmpty:"Didn't catch that — try again.", voiceSilent:"No sound detected from {mic} — check your microphone.", voiceDefaultMic:"your microphone",
     voiceDenied:"Allow microphone access in your browser settings.", voiceError:"Couldn't transcribe right now.", voiceUnavailable:"Voice input needs a server update.",
     chatError:"Your coach couldn't answer just now.", chatRetry:"Try again", insEmpty:"Log at least two weigh-ins to see what drove the change.",
     insGained:"You gained {kg} in {days} days", insLost:"You lost {kg} in {days} days", insSame:"Your weight held steady over {days} days",
@@ -1927,7 +1930,7 @@ const T = {
     chatPending:"Tu último mensaje aún no tiene respuesta.",
     chatStop:"Detener", chatPaused:"Respuesta en pausa.", chatUndo:"Deshacer", chatUndone:"Turno deshecho", chatUndoneReverted:"Turno deshecho y cambios revertidos",
     voiceMic:"Dictar tu pregunta", voiceStop:"Detener grabación", voiceListening:"Escuchando… {t}", voiceCancel:"Cancelar",
-    voiceTranscribing:"Transcribiendo…", voiceEmpty:"No se escuchó nada — inténtalo de nuevo.",
+    voiceTranscribing:"Transcribiendo…", voiceEmpty:"No se escuchó nada — inténtalo de nuevo.", voiceSilent:"No se detectó sonido en {mic} — revisa tu micrófono.", voiceDefaultMic:"tu micrófono",
     voiceDenied:"Permite el acceso al micrófono en los ajustes del navegador.", voiceError:"No se pudo transcribir ahora.", voiceUnavailable:"La voz necesita actualizar el servidor.",
     chatError:"Tu coach no pudo responder ahora.", chatRetry:"Intentar de nuevo", insEmpty:"Registra al menos dos pesajes para ver qué causó el cambio.",
     insGained:"Subiste {kg} en {days} días", insLost:"Bajaste {kg} en {days} días", insSame:"Tu peso se mantuvo estable en {days} días",
@@ -3989,12 +3992,12 @@ const CHAT_UI_KEY = "macroTracker.chatUi.v1";
 const CHAT_LOADERS = ["img/c/kiki-3.webp", "img/c/momo-1.webp", "img/guide/2.webp", "img/c/lulu-6.webp"];
 const MAX_VOICE_SEC = 60;
 let chatWaiting=false, chatError=false, chatPaused=false, chatGen=0, chatStreamText="", chatPhase="", chatLoaderIdx=0, chatPreloaded=false;
-let voiceState="idle", voiceRec=null, voiceStream=null, voiceChunks=[], voiceTick=null, voiceStart=0, voiceAborted=false, voiceNotice="", voiceGen=0;
+let voiceState="idle", voiceRec=null, voiceStream=null, voiceChunks=[], voiceTick=null, voiceMeterTick=null, voiceMeterCtx=null, voiceMicLabel="", voiceStart=0, voiceAborted=false, voiceNotice="", voiceGen=0;
 const voiceSupported = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && typeof MediaRecorder !== "undefined");
 const fmtVoiceSec = s => Math.floor(s/60) + ":" + String(s%60).padStart(2,"0");
-async function blobToWavBlob(blob){
+async function blobToWavResult(blob){
   const AC = window.AudioContext || window.webkitAudioContext;
-  if(!AC) return blob;
+  if(!AC) return { blob, silent:false, peak:1 };
   const ctx = new AC();
   try{
     const ab = await blob.arrayBuffer();
@@ -4005,12 +4008,39 @@ async function blobToWavBlob(blob){
       const data = audio.getChannelData(ch);
       for(let i=0; i<len; i++) mono[i] += data[i] / nCh;
     }
-    return new Blob([Coach.encodeWav16k(mono, audio.sampleRate)], { type:"audio/wav" });
+    const prep = Coach.prepareSpeech(mono, audio.sampleRate);
+    if(prep.silent) return { blob:null, silent:true, peak:prep.peak };
+    return { blob: new Blob([Coach.encodeWav16k(prep.samples, audio.sampleRate)], { type:"audio/wav" }), silent:false, peak:prep.peak };
   }catch(e){
-    return blob;
+    return { blob, silent:false, peak:1 };
   }finally{
     try{ ctx.close(); }catch(e){}
   }
+}
+function startVoiceMeter(stream){
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if(!AC) return;
+  try{
+    const ctx = new AC();
+    const src = ctx.createMediaStreamSource(stream);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    src.connect(analyser);
+    voiceMeterCtx = ctx;
+    const buf = new Uint8Array(analyser.frequencyBinCount);
+    const scales = [0.65, 0.9, 1.0, 0.85, 0.6];
+    voiceMeterTick = setInterval(()=>{
+      const bars = document.querySelectorAll("#voiceMeter span");
+      if(!bars.length) return;
+      analyser.getByteTimeDomainData(buf);
+      let peak = 0;
+      for(let i=0; i<buf.length; i++){ const d = Math.abs(buf[i] - 128) / 128; if(d > peak) peak = d; }
+      const lvl = Math.min(1, peak * 4);
+      for(let i=0; i<bars.length; i++){
+        bars[i].style.height = Math.max(4, Math.round(4 + lvl * 12 * (scales[i] || 0.8))) + "px";
+      }
+    }, 80);
+  }catch(e){}
 }
 function blobToBase64(blob){
   return new Promise((resolve, reject) => {
@@ -4025,6 +4055,8 @@ function blobToBase64(blob){
 }
 function cleanupVoiceStream(){
   if(voiceTick){ clearInterval(voiceTick); voiceTick=null; }
+  if(voiceMeterTick){ clearInterval(voiceMeterTick); voiceMeterTick=null; }
+  if(voiceMeterCtx){ try{ voiceMeterCtx.close(); }catch(e){} voiceMeterCtx=null; }
   if(voiceStream){ voiceStream.getTracks().forEach(tr=>{ try{ tr.stop(); }catch(e){} }); voiceStream=null; }
   voiceRec=null;
 }
@@ -4044,6 +4076,9 @@ async function startVoice(){
     const stream = await navigator.mediaDevices.getUserMedia({ audio:true });
     if(gen!==voiceGen){ stream.getTracks().forEach(tr=>{ try{ tr.stop(); }catch(e){} }); return; }
     voiceStream = stream;
+    const track = stream.getAudioTracks && stream.getAudioTracks()[0];
+    voiceMicLabel = (track && track.label) || "";
+    startVoiceMeter(stream);
     const mime = Coach.pickAudioMime(m => typeof MediaRecorder.isTypeSupported==="function" && MediaRecorder.isTypeSupported(m));
     const rec = mime ? new MediaRecorder(stream, { mimeType:mime }) : new MediaRecorder(stream);
     voiceRec = rec;
@@ -4051,14 +4086,19 @@ async function startVoice(){
     rec.onstop = async () => {
       const chunks = voiceChunks.slice();
       const wasAborted = voiceAborted || gen!==voiceGen;
+      const micName = voiceMicLabel || t("voiceDefaultMic");
       cleanupVoiceStream();
       if(wasAborted || !chunks.length){ voiceState="idle"; renderChat(); return; }
       voiceState="transcribing"; renderChat();
       try{
         const rawBlob = new Blob(chunks, { type: rec.mimeType || mime || "audio/webm" });
-        const wavBlob = await blobToWavBlob(rawBlob);
+        const wavRes = await blobToWavResult(rawBlob);
         if(gen!==voiceGen) return;
-        const b64 = await blobToBase64(wavBlob);
+        if(wavRes.silent){
+          voiceNotice = t("voiceSilent", { mic: micName });
+          return;
+        }
+        const b64 = await blobToBase64(wavRes.blob);
         if(gen!==voiceGen) return;
         const out = await Coach.transcribe(user(), b64);
         if(gen!==voiceGen) return;
@@ -4212,7 +4252,7 @@ function renderChat(){
   const unanswered = !chatWaiting && Coach.hasUnanswered(msgs);
   const recSec = voiceState==="recording" ? Math.floor((Date.now()-voiceStart)/1000) : 0;
   document.getElementById("chatStatus").innerHTML = voiceState==="recording"
-    ? `<span class="voice-dot" aria-hidden="true"></span><span id="voiceTimer">${escapeHtml(t("voiceListening",{t:fmtVoiceSec(recSec)}))}</span><button class="btn btn-ghost" type="button" data-voice-cancel>${t("voiceCancel")}</button>`
+    ? `<span class="voice-dot" aria-hidden="true"></span><span class="voice-meter" id="voiceMeter" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span></span><span id="voiceTimer">${escapeHtml(t("voiceListening",{t:fmtVoiceSec(recSec)}))}</span>${voiceMicLabel ? `<span class="voice-mic-name" title="${escapeAttr(voiceMicLabel)}">${escapeHtml(voiceMicLabel)}</span>` : ""}<button class="btn btn-ghost" type="button" data-voice-cancel>${t("voiceCancel")}</button>`
     : voiceState==="transcribing" ? `<span>${escapeHtml(t("voiceTranscribing"))}</span>`
     : voiceNotice ? `<span class="err">${escapeHtml(voiceNotice)}</span>`
     : capped ? `<span>${t("chatCapped")}</span>`

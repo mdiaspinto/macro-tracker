@@ -509,7 +509,8 @@ test("transcribe: calls whisper-large-v3-turbo with base64 audio and lang, strip
   assert.equal(calls[0].input.audio, bigAudio);
   assert.equal(calls[0].input.task, "transcribe");
   assert.equal(calls[0].input.language, "es");
-  assert.equal(calls[0].input.vad_filter, false);
+  assert.equal(calls[0].input.vad_filter, true);
+  assert.equal(calls[0].input.condition_on_previous_text, false);
   assert.equal(e.COACH_LIMITS.m.size, 1);
 });
 
