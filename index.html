@@ -295,11 +295,20 @@
   .chat-msg{max-width:85%;padding:10px 14px;border-radius:16px;font-size:16px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
   .chat-msg.me{align-self:flex-end;background:var(--accent-soft);border:1px solid color-mix(in srgb,var(--accent) 45%,transparent);border-bottom-right-radius:4px}
   .chat-msg.bot{align-self:flex-start;background:color-mix(in srgb,var(--brain) 12%,var(--panel));border:1px solid color-mix(in srgb,var(--brain) 35%,transparent);border-bottom-left-radius:4px}
-  .chat-msg.typing{display:flex;gap:5px;align-items:center;min-height:44px}
-  .chat-msg.typing span{width:8px;height:8px;border-radius:50%;background:var(--brain);animation:chatDot 1.2s infinite ease-in-out}
-  .chat-msg.typing span:nth-child(2){animation-delay:.2s}
-  .chat-msg.typing span:nth-child(3){animation-delay:.4s}
-  @keyframes chatDot{0%,80%,100%{opacity:.3}40%{opacity:1}}
+  .chat-msg.loading{display:flex;align-items:center;gap:12px;padding:10px 14px;min-height:60px}
+  .chat-load-art{position:relative;width:48px;height:48px;flex:0 0 48px;display:grid;place-items:center}
+  .chat-load-art img{width:48px;height:48px;object-fit:contain;animation:coachBob 1.5s ease-in-out infinite;transform-origin:center bottom}
+  .chat-load-body{display:flex;flex-direction:column;gap:5px;min-width:0}
+  .chat-load-label{font-size:14px;font-weight:700;color:var(--text)}
+  .chat-load-foods{display:flex;align-items:center;gap:8px;color:var(--brain)}
+  .chat-load-foods .ic{width:16px;height:16px;animation:foodFloat 1.5s ease-in-out infinite}
+  .chat-load-foods .ic:nth-child(2){animation-delay:.25s}
+  .chat-load-foods .ic:nth-child(3){animation-delay:.5s}
+  .chat-msg.streaming .stream-caret{display:inline-block;width:2px;height:1.05em;margin-left:2px;vertical-align:-0.15em;background:var(--brain);border-radius:1px;animation:caretBlink .9s steps(1) infinite}
+  @keyframes coachBob{0%,100%{transform:translateY(0) rotate(-2deg)}50%{transform:translateY(-4px) rotate(2deg)}}
+  @keyframes foodFloat{0%,100%{opacity:.35;transform:translateY(1px) scale(.92)}50%{opacity:1;transform:translateY(-3px) scale(1.06)}}
+  @keyframes caretBlink{0%,50%{opacity:1}51%,100%{opacity:0}}
+  @media(prefers-reduced-motion:reduce){.chat-load-art img,.chat-load-foods .ic,.chat-msg.streaming .stream-caret{animation:none}}
   .mem-card{align-self:flex-start;width:min(100%,360px);margin-top:-2px;padding:12px;border-radius:16px;background:var(--panel);border:1px solid var(--line-strong)}
   .mem-card p{margin:0 0 8px;font-size:14px;font-weight:700}
   .mem-card input,.mem-card select{width:100%;min-height:44px;padding:8px 12px;border-radius:12px;border:1.5px solid var(--line-strong);background:var(--panel);color:var(--text);font:inherit;font-size:16px}
@@ -1454,7 +1463,7 @@
 <script src="brain.js?v=20261119"></script>
 <script src="game.js?v=20261119"></script>
 <script src="adapt.js?v=20261217"></script>
-<script src="coach.js?v=20261218"></script>
+<script src="coach.js?v=20261218b"></script>
 <script src="shop.js?v=20261119"></script>
 <script src="demo.js?v=20261119"></script>
 <script src="tour.js?v=20261119"></script>
@@ -1684,7 +1693,7 @@ const T = {
     insTitle:"Why your weight changed", coachLogin:"Log in to meet your coach",
     coachNoteHead:"Your coach says", coachAsk:"Ask your coach", chatTitle:"Your coach", chatClose:"Close", chatNew:"New chat",
     chatEmpty:"Ask anything about your food, your week or your goals.", chatPh:"Type your question…", chatSend:"Send",
-    chatTyping:"Your coach is writing…", chatLeft:"{n} left today", chatCapped:"That's all the questions for today. Your coach will be back tomorrow!",
+    chatTyping:"Your coach is writing…", chatLoading:"Cooking up an answer…", chatThinking:"Thinking it through…", chatLeft:"{n} left today", chatCapped:"That's all the questions for today. Your coach will be back tomorrow!",
     memAsk:"Remember this for next time?", memYes:"Remember", memNo:"No thanks", memSaved:"Saved to About me", memNotSaved:"Not saved",
     memAdded:"Added to About me", memDup:"Already in About me", memFull:"About me is full (15) — remove one first", memTitle:"What your coach remembers", memRemove:"Remove", memFact:"Fact to remember",
     memEmpty:"Nothing yet — when something in a chat seems worth remembering, your coach will ask first.",
@@ -1894,7 +1903,7 @@ const T = {
     insTitle:"Por qué cambió tu peso", coachLogin:"Inicia sesión para conocer a tu coach",
     coachNoteHead:"Tu coach dice", coachAsk:"Pregúntale a tu coach", chatTitle:"Tu coach", chatClose:"Cerrar", chatNew:"Nuevo chat",
     chatEmpty:"Pregunta lo que quieras sobre tu comida, tu semana o tus metas.", chatPh:"Escribe tu pregunta…", chatSend:"Enviar",
-    chatTyping:"Tu coach está escribiendo…", chatLeft:"Preguntas que te quedan hoy: {n}", chatCapped:"Ya no quedan preguntas por hoy. ¡Tu coach vuelve mañana!",
+    chatTyping:"Tu coach está escribiendo…", chatLoading:"Preparando tu respuesta…", chatThinking:"Pensando en tu respuesta…", chatLeft:"Preguntas que te quedan hoy: {n}", chatCapped:"Ya no quedan preguntas por hoy. ¡Tu coach vuelve mañana!",
     memAsk:"¿Lo recuerdo para la próxima vez?", memYes:"Recordar", memNo:"No, gracias", memSaved:"Guardado en Sobre mí", memNotSaved:"No guardado",
     memAdded:"Añadido a Sobre mí", memDup:"Ya está en Sobre mí", memFull:"Sobre mí está lleno (15): quita uno primero", memTitle:"Lo que tu coach recuerda", memRemove:"Quitar", memFact:"Dato para recordar",
     memEmpty:"Todavía nada — cuando algo de un chat valga la pena recordar, tu coach te preguntará primero.",
@@ -3963,7 +3972,8 @@ function requestCoachNote(){
   if(!demoMode && curTab==="tracker" && celebrateReady && cloudEnabled() && session && profile().coachOn!==false) Coach.ensureNote(user(), todayStr());
 }
 const CHAT_UI_KEY = "macroTracker.chatUi.v1";
-let chatWaiting=false, chatError=false, chatPaused=false, chatGen=0;
+const CHAT_LOADERS = ["img/c/kiki-3.webp", "img/c/momo-1.webp", "img/guide/2.webp", "img/c/lulu-6.webp"];
+let chatWaiting=false, chatError=false, chatPaused=false, chatGen=0, chatStreamText="", chatPhase="", chatLoaderIdx=0, chatPreloaded=false;
 function readChatUi(){ try{ return JSON.parse(sessionStorage.getItem(CHAT_UI_KEY)||"null")||{}; }catch(e){ return {}; } }
 function writeChatUi(patch){
   try{
@@ -3974,6 +3984,7 @@ function writeChatUi(patch){
 }
 function openChat(fromRestore){
   if(!session || profile().coachOn===false) return;
+  if(!chatPreloaded){ chatPreloaded=true; CHAT_LOADERS.forEach(src=>{ new Image().src=src; }); }
   chatError=false; chatPaused=false;
   document.getElementById("chatOverlay").classList.add("on");
   const ui=readChatUi(), inp=document.getElementById("chatInput");
@@ -3991,7 +4002,7 @@ function closeChat(){
 function startNewChat(){
   chatGen++;
   if(chatWaiting) Coach.cancel();
-  chatWaiting=false; chatError=false; chatPaused=false;
+  chatWaiting=false; chatError=false; chatPaused=false; chatStreamText=""; chatPhase="";
   Coach.clearChat(user(), todayStr(), Date.now());
   writeChatUi({ cardKey:null, cardDraft:null });
   save(); renderChat();
@@ -4007,7 +4018,7 @@ function undoChat(i){
   const res=Coach.undoTo(u, i, p, Date.now());
   if(!res.undone) return;
   if(res.profilePatch) saveProfile(res.profilePatch, true);
-  chatError=false; chatPaused=false;
+  chatError=false; chatPaused=false; chatStreamText=""; chatPhase="";
   const inp=document.getElementById("chatInput");
   if(inp && res.text){ inp.value=res.text; writeChatUi({ draft:res.text, cardKey:null, cardDraft:null }); }
   else writeChatUi({ cardKey:null, cardDraft:null });
@@ -4030,6 +4041,19 @@ function currentCardDraft(key){
   if(ui.userId===user().id && Coach.keepDraft(ui.cardKey, key)) return ui.cardDraft;
   return null;
 }
+function chatWaitingHtml(){
+  if(chatStreamText){
+    return `<div class="chat-msg bot streaming" id="chatStreamBubble" role="status"><span id="chatStreamText">${escapeHtml(chatStreamText)}</span><span class="stream-caret" aria-hidden="true"></span></div>`;
+  }
+  const src=CHAT_LOADERS[chatLoaderIdx % CHAT_LOADERS.length];
+  const lbl=t(chatPhase==="thinking" ? "chatThinking" : "chatLoading");
+  return `<div class="chat-msg bot loading" role="status" aria-label="${escapeAttr(lbl)}">
+    <div class="chat-load-art"><img src="${src}" width="48" height="48" alt="" aria-hidden="true"></div>
+    <div class="chat-load-body">
+      <span class="chat-load-label" id="chatLoadLabel">${escapeHtml(lbl)}</span>
+      <div class="chat-load-foods" aria-hidden="true">${Icons.svg("salad")}${Icons.svg("carrot")}${Icons.svg("cherry")}</div>
+    </div></div>`;
+}
 function renderChat(){
   if(!document.getElementById("chatOverlay").classList.contains("on")) return;
   const u=user(), today=todayStr(), msgs=Coach.chatFor(u,today), capped=Coach.isCapped(u,today), left=Coach.remainingFor(u,today);
@@ -4044,7 +4068,7 @@ function renderChat(){
         ? `<div class="chat-turn"><div class="chat-msg me">${escapeHtml(m.text)}</div><button type="button" class="chat-undo" data-chat-undo="${i}" aria-label="${escapeAttr(t("chatUndo"))}">${Icons.svg("undo-2")}${t("chatUndo")}</button></div>`
         : `<div class="chat-msg bot">${escapeHtml(m.text)}</div>`+actionCard(m,i,pending,kept,key,u)
       ).join("")
-    + (chatWaiting ? `<div class="chat-msg bot typing" role="status" aria-label="${escapeAttr(t("chatTyping"))}"><span></span><span></span><span></span></div>` : "");
+    + (chatWaiting ? chatWaitingHtml() : "");
   log.scrollTop=log.scrollHeight;
   if(activeId){
     const el=document.getElementById(activeId);
@@ -4178,14 +4202,43 @@ function answerAction(i, yes){
 async function sendChat(text){
   if(chatWaiting) return;
   const gen = ++chatGen;
-  chatWaiting=true; chatError=false; chatPaused=false; renderChat();
-  try{ await Coach.send(user(), todayStr(), text); }
+  chatWaiting=true; chatError=false; chatPaused=false; chatStreamText=""; chatPhase="";
+  chatLoaderIdx = (chatLoaderIdx + 1) % CHAT_LOADERS.length;
+  renderChat();
+  try{
+    await Coach.send(user(), todayStr(), text, {
+      onPhase: ph => {
+        if(gen!==chatGen) return;
+        chatPhase = ph;
+        const lbl = document.getElementById("chatLoadLabel");
+        if(lbl && ph==="thinking") lbl.textContent = t("chatThinking");
+      },
+      onDelta: partial => {
+        if(gen!==chatGen) return;
+        const hadText = !!chatStreamText;
+        chatStreamText = partial;
+        const el = document.getElementById("chatStreamText");
+        if(hadText && el){
+          const log = document.getElementById("chatLog");
+          const nearBottom = log && (log.scrollHeight - log.scrollTop - log.clientHeight < 90);
+          el.textContent = partial;
+          if(nearBottom) log.scrollTop = log.scrollHeight;
+        } else {
+          renderChat();
+        }
+      },
+      onFinish: () => {
+        if(gen!==chatGen) return;
+        chatWaiting=false; chatStreamText=""; chatPhase="";
+      },
+    });
+  }
   catch(e){
     if(gen!==chatGen) return;
     if(e.kind==="aborted"){ chatPaused=true; chatError=false; }
     else chatError = e.kind!=="capped";
   }
-  finally{ if(gen===chatGen){ chatWaiting=false; renderChat(); } }
+  finally{ if(gen===chatGen){ chatWaiting=false; chatStreamText=""; chatPhase=""; renderChat(); } }
 }
 document.getElementById("chatInput").addEventListener("input",e=>{
   writeChatUi({ draft:e.target.value });

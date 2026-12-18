@@ -127,6 +127,30 @@ const PROMPTS = {
   chat: { system: CHAT_SYSTEM, schema: CHAT_SCHEMA, maxTokens: 1600, fallbackMaxTokens: 1200 },
 };
 
+const CHAT_STREAM_SYSTEM = `You are the coach inside a personal food-tracking app that also scores how brain-friendly the week's eating is. You answer the person's questions about their food, week, and goals.
+
+The first user message begins with a JSON summary the app calculated: profile, this week's brain-food bar and missing categories, streak, level, points to the next level, average calories and protein over this week's completed days (Monday to yesterday; null when none) against targets, active goal ("lean" or "bulk"), full macro targets (protein, carbs, fat, calories), latest weight in kg (when logged), "today" (calories and protein eaten so far today, a partial day: never judge it as a full day), and yesterday's meals. Use it to ground your answers.
+
+Length: quick questions get 2-4 sentences; questions asking to explain something (a condition, a symptom, the evidence for a food or habit) can use up to about 200 words. Plain prose; a short list only when it genuinely helps.
+
+${COACH_RULES}
+
+Reply format and actions:
+- Write your reply directly as plain text (do not wrap it in JSON).
+- Honesty rule: you can ONLY change macro targets, goal, or profile settings by appending one <action>...</action> block at the very end of your reply on its own line. Never tell the person you already changed a setting; when you include an <action> block, tell them they can tap the button below to apply it. If you do not include an <action> block, never promise to change the app for them.
+- Emit at most ONE <action> block, ONLY at the very end, ONLY when proposing one of these four changes:
+  1. Adjust daily macro targets (keep total >= 1200 kcal, carbs >= 60 g, protein >= 50 g, fat >= 30 g or 0.6 g/kg):
+     <action>{"type":"set_targets","goal":"lean","p":125,"c":125,"f":42}</action>
+  2. Switch active goal between "lean" and "bulk":
+     <action>{"type":"set_goal","goal":"bulk"}</action>
+  3. Update one About me field ("likes", "avoids", "tone" = "cheer"|"straight", or "activity" = "sedentary"|"light"|"moderate"|"active"|"very"):
+     <action>{"type":"update_profile","field":"avoids","value":"shellfish"}</action>
+  4. Remember one LASTING fact about the person not already in profile/memory (ongoing symptoms/conditions, diagnoses, allergies, routines, medications, family history — never passing moods, single bad days, or questions that reveal nothing lasting; short third-person fact without a name, at most 60 characters, in the language given by "lang"; do not ask in prose whether to remember it):
+     <action>{"type":"remember_fact","fact":"Le cuesta dormir"}</action>
+- If no action applies, end your reply normally with no <action> tag.
+
+${KNOWLEDGE}`;
+
 function cors(origin, env) {
   const allowed = env.ALLOWED_ORIGINS.split(",").map((s) => s.trim());
   return {
@@ -230,6 +254,147 @@ const defaultGenerate = (env) => async ({ model, system, messages, schema, maxTo
   return { text: choice?.message?.content || "", finish: choice?.finish_reason };
 };
 
+const defaultStreamGenerate = (env) => async ({ model, system, messages, maxTokens }) =>
+  env.AI.run(model, {
+    messages: [{ role: "system", content: system }, ...messages],
+    stream: true,
+    ...modelParams(model, maxTokens),
+  });
+
+// Splits live streamed prose from an optional trailing <action>{...}</action> tag
+// while holding back only the shortest suffix that could start "<action>".
+function createActionSplitter() {
+  const TAG = "<action>";
+  let inAction = false, pending = "", actionBuf = "";
+  return {
+    push(chunk) {
+      if (!chunk) return "";
+      if (inAction) { actionBuf += chunk; return ""; }
+      const s = pending + chunk;
+      const idx = s.indexOf(TAG);
+      if (idx >= 0) {
+        inAction = true;
+        pending = "";
+        actionBuf = s.slice(idx + TAG.length);
+        return s.slice(0, idx);
+      }
+      let hold = 0;
+      const maxHold = Math.min(TAG.length - 1, s.length);
+      for (let len = maxHold; len >= 1; len--) {
+        if (TAG.startsWith(s.slice(s.length - len))) { hold = len; break; }
+      }
+      pending = hold ? s.slice(s.length - hold) : "";
+      return hold ? s.slice(0, s.length - hold) : s;
+    },
+    finish() {
+      const tail = inAction ? "" : pending;
+      pending = "";
+      let action = null;
+      if (inAction && actionBuf) {
+        const end = actionBuf.indexOf("</action>");
+        const rawJson = (end >= 0 ? actionBuf.slice(0, end) : actionBuf).trim();
+        try { action = normalizeAction(JSON.parse(rawJson)); } catch {}
+      }
+      return { tail, action };
+    },
+  };
+}
+
+async function* iterAiSse(stream) {
+  const reader = stream.getReader();
+  const dec = new TextDecoder();
+  let buf = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+        let obj;
+        try { obj = JSON.parse(payload); } catch { continue; }
+        const choice = obj?.choices?.[0];
+        const delta = choice?.delta || {};
+        const reasoning = typeof delta.reasoning_content === "string" ? delta.reasoning_content
+          : typeof delta.reasoning === "string" ? delta.reasoning : "";
+        const content = typeof delta.content === "string" ? delta.content
+          : typeof obj?.response === "string" ? obj.response : "";
+        const finish = choice?.finish_reason || null;
+        if (reasoning || content || finish) yield { reasoning, content, finish };
+      }
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+}
+
+function streamChatResponse({ streamGenerate, built, attempts, cap, headers }) {
+  const enc = new TextEncoder();
+  const stream = new ReadableStream({
+    async start(controller) {
+      const send = (obj) => controller.enqueue(enc.encode(`data: ${JSON.stringify(obj)}\n\n`));
+      let lastError = "upstream";
+      for (let i = 0; i < attempts.length; i++) {
+        const attempt = attempts[i];
+        let emittedAny = false, sentThinking = false, replyAcc = "", finishReason = null;
+        const splitter = createActionSplitter();
+        try {
+          const aiStream = await streamGenerate({
+            model: attempt.model,
+            system: CHAT_STREAM_SYSTEM,
+            messages: built.messages,
+            maxTokens: attempt.maxTokens,
+          });
+          for await (const part of iterAiSse(aiStream)) {
+            if (part.reasoning && !emittedAny && !sentThinking) {
+              sentThinking = true;
+              send({ phase: "thinking" });
+            }
+            if (part.content) {
+              const out = splitter.push(part.content);
+              if (out) { emittedAny = true; replyAcc += out; send({ delta: out }); }
+            }
+            if (part.finish) finishReason = part.finish;
+          }
+          const { tail, action } = splitter.finish();
+          if (tail) { emittedAny = true; replyAcc += tail; send({ delta: tail }); }
+          const reply = replyAcc.trim();
+          if (finishReason === "length" && !reply) {
+            lastError = "truncated";
+            if (!emittedAny) continue;
+            break;
+          }
+          if (!reply) {
+            lastError = "bad_model_output";
+            if (!emittedAny) continue;
+            break;
+          }
+          await cap.use();
+          const remember = action && action.type === "remember_fact" ? action.fact : "";
+          send({ done: true, reply, remaining: cap.left - 1, ...(action ? { action } : {}), ...(remember ? { remember } : {}) });
+          controller.close();
+          return;
+        } catch (error) {
+          lastError = "upstream";
+          console.error("stream model error", attempt.model, error?.message || error);
+          if (emittedAny) break;
+        }
+      }
+      send({ error: lastError });
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { ...headers, "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache" },
+  });
+}
+
 function normalizeAction(raw) {
   if (!raw || typeof raw !== "object") return null;
   if (raw.type === "remember_fact") {
@@ -312,6 +477,11 @@ export async function handle(request, env, deps = {}) {
     kind === "chat" && primaryModel !== fallbackModel
       ? [{ model: primaryModel, maxTokens: prompt.maxTokens }, { model: fallbackModel, maxTokens: prompt.fallbackMaxTokens }]
       : [{ model: primaryModel, maxTokens: prompt.maxTokens }];
+
+  if (kind === "chat" && body.stream === true) {
+    const streamGenerate = deps.streamGenerate || defaultStreamGenerate(env);
+    return streamChatResponse({ streamGenerate, built, attempts, cap, headers });
+  }
 
   let lastError = "upstream";
   for (let i = 0; i < attempts.length; i++) {
