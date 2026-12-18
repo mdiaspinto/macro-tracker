@@ -530,16 +530,17 @@ test("transcribe: falls back to @cf/openai/whisper byte array when turbo returns
 });
 
 test("transcribe: invalid/missing audio -> 400; silence -> 200 empty without cap; 61st -> 429", async () => {
-  const e = { ...env(), AI: { run: async (model, input) => ({ text: input.audio === "QUIET" ? "   " : "ok" }) } };
-  const bad = await handle(req({ kind: "transcribe", lang: "en", audio: "not!base64$$$" }), e, { verifyToken: async () => "leonor" });
+  const eSilent = { ...env(), AI: { run: async () => ({ text: "   " }) } };
+  const bad = await handle(req({ kind: "transcribe", lang: "en", audio: "not!base64$$$" }), eSilent, { verifyToken: async () => "leonor" });
   assert.equal(bad.status, 400);
   assert.deepEqual(await bad.json(), { error: "no_audio" });
 
-  const silent = await handle(req({ kind: "transcribe", lang: "en", audio: "QUIET" }), e, { verifyToken: async () => "leonor" });
+  const silent = await handle(req({ kind: "transcribe", lang: "en", audio: "QUIET" }), eSilent, { verifyToken: async () => "leonor" });
   assert.equal(silent.status, 200);
   assert.deepEqual(await silent.json(), { text: "" });
-  assert.equal(e.COACH_LIMITS.m.size, 0, "silence and bad audio never consume cap");
+  assert.equal(eSilent.COACH_LIMITS.m.size, 0, "silence and bad audio never consume cap");
 
+  const e = { ...env(), AI: { run: async () => ({ text: "ok" }) } };
   for (let i = 0; i < 60; i++) {
     const ok = await handle(req({ kind: "transcribe", lang: "en", audio: "AAAA" }), e, { verifyToken: async () => "leonor" });
     assert.equal(ok.status, 200);

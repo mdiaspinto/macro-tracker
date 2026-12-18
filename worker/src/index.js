@@ -5,13 +5,15 @@
 // Qwen 3.8 27B handles coach chat (stronger reasoning and action discipline at
 // low daily volume); Gemma 4 26B A4B handles daily notes, weight breakdowns,
 // and acts as the automatic silent fallback for chat.
+import { Buffer } from "node:buffer";
 import { KNOWLEDGE } from "./knowledge.js";
 
 const DEFAULT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const CHAT_MODEL = "@cf/qwen/qwen3.8-27b";
 const TRANSCRIBE_MODEL = "@cf/openai/whisper-large-v3-turbo";
+const TRANSCRIBE_FALLBACK_MODEL = "@cf/openai/whisper";
 const MAX_BODY_BYTES = 40000;
-const MAX_AUDIO_BODY_BYTES = 2000000;
+const MAX_AUDIO_BODY_BYTES = 4000000;
 const DAILY_LIMITS = { weight: 20, note: 3, chat: 30, transcribe: 60 };
 const MAX_CHAT_MESSAGES = 10;
 const PROFILE_FIELDS = new Set(["likes", "avoids", "tone", "activity"]);
@@ -263,8 +265,33 @@ const defaultStreamGenerate = (env) => async ({ model, system, messages, maxToke
     ...modelParams(model, maxTokens),
   });
 
-const defaultTranscribe = (env) => async ({ model, audio, language }) =>
-  env.AI.run(model, { audio, task: "transcribe", language, vad_filter: true });
+const extractTranscript = (out) =>
+  typeof out?.text === "string" ? out.text.trim()
+    : typeof out?.result?.text === "string" ? out.result.text.trim() : "";
+
+// vad_filter: false avoids aggressively dropping short browser-recorded clips;
+// falls back to @cf/openai/whisper (byte array) if turbo returns empty or fails.
+const defaultTranscribe = (env) => async ({ model, audio, language }) => {
+  let primaryErr = null;
+  try {
+    const out = await env.AI.run(model, { audio, task: "transcribe", language, vad_filter: false });
+    const text = extractTranscript(out);
+    if (text || model === TRANSCRIBE_FALLBACK_MODEL) return { text };
+  } catch (err) {
+    primaryErr = err;
+    console.error("transcribe primary error", model, err?.message || err);
+    if (model === TRANSCRIBE_FALLBACK_MODEL) throw err;
+  }
+  try {
+    const bytes = Array.from(Buffer.from(audio, "base64"));
+    const fb = await env.AI.run(TRANSCRIBE_FALLBACK_MODEL, { audio: bytes });
+    return { text: extractTranscript(fb) };
+  } catch (fbErr) {
+    console.error("transcribe fallback error", fbErr?.message || fbErr);
+    if (primaryErr) throw primaryErr;
+    throw fbErr;
+  }
+};
 
 function cleanAudioBase64(raw) {
   if (typeof raw !== "string") return "";
