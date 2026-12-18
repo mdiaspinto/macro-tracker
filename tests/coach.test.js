@@ -401,6 +401,84 @@ test("send: stores validated action on assistant message and drops unsafe set_ta
   assert.equal(Coach.chatFor(u, TODAY)[3].action, undefined);
 });
 
+// ---- chat pause/stop & undo ----
+test("cancel: aborts an in-flight chat send with kind 'aborted' and keeps the question", async () => {
+  const u = fixture();
+  u.id = "cancel1";
+  assert.equal(Coach.cancel(), false);
+  stubFetch((url, opts) => new Promise((resolve, reject) => {
+    opts.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
+  }));
+  const pending = Coach.send(u, TODAY, "Wait, stop this");
+  await new Promise(r => setTimeout(r, 10));
+  assert.equal(Coach.cancel(), true);
+  await assert.rejects(pending, e => e.kind === "aborted");
+  assert.deepEqual(Coach.chatFor(u, TODAY), [{ role: "user", text: "Wait, stop this" }]);
+  assert.equal(Coach.hasUnanswered(Coach.chatFor(u, TODAY)), true);
+  assert.equal(Coach.cancel(), false);
+});
+
+test("applyAction returns undo snapshots and undoTo reverts messages and applied actions in reverse order", () => {
+  const u = fixture();
+  u.weights = { "2026-11-10": 65 };
+  u.profile.memory = ["Existing fact"];
+
+  // Apply set_targets, set_goal, update_profile, and remember_fact
+  const r1 = Coach.applyAction(u, { type: "set_targets", goal: "lean", p: 120, c: 170, f: 45 }, u.profile, 1000);
+  assert.deepEqual(r1.undo, { type: "set_targets", goal: "lean", prev: { p: 100, c: 200, f: 50 } });
+
+  const r2 = Coach.applyAction(u, { type: "set_goal", goal: "bulk" }, u.profile, 1100);
+  assert.deepEqual(r2.undo, { type: "set_goal", prev: "lean" });
+
+  const r3 = Coach.applyAction(u, { type: "update_profile", field: "avoids", value: "dairy" }, u.profile, 1200);
+  assert.deepEqual(r3.undo, { type: "update_profile", field: "avoids", prev: "" });
+  Object.assign(u.profile, r3.profilePatch);
+
+  const r4 = Coach.applyAction(u, { type: "remember_fact", fact: "Walks daily" }, u.profile, 1300);
+  assert.deepEqual(r4.undo, { type: "remember_fact", fact: "Walks daily" });
+  Object.assign(u.profile, r4.profilePatch);
+
+  u.coach = {
+    notes: {},
+    chat: {
+      date: TODAY,
+      updatedAt: 1300,
+      messages: [
+        { role: "user", text: "Keep this turn" },
+        { role: "assistant", text: "Kept reply" },
+        { role: "user", text: "Change my macros" },
+        { role: "assistant", text: "Applied macros", action: r1.action, actionState: "applied", actionUndo: r1.undo },
+        { role: "user", text: "Switch goal & profile" },
+        { role: "assistant", text: "Applied goal", action: r2.action, actionState: "applied", actionUndo: r2.undo },
+        { role: "assistant", text: "Applied avoids", action: r3.action, actionState: "applied", actionUndo: r3.undo },
+        { role: "assistant", text: "Saved memory", action: r4.action, actionState: "saved", actionUndo: r4.undo },
+      ],
+    },
+  };
+
+  // Out of bounds returns undone: false
+  assert.equal(Coach.undoTo(u, -1, u.profile, 2000).undone, false);
+  assert.equal(Coach.undoTo(u, 99, u.profile, 2000).undone, false);
+
+  // Undo back to index 2 ("Change my macros") -> reverts all 4 applied actions and truncates chat
+  const res = Coach.undoTo(u, 2, u.profile, 2000);
+  assert.equal(res.undone, true);
+  assert.equal(res.text, "Change my macros");
+  assert.equal(res.revertedCount, 4);
+  assert.deepEqual(u.targets.lean, { p: 100, c: 200, f: 50 });
+  assert.equal(u.adaptive.at, 2000);
+  assert.equal(u.goal, "lean");
+  assert.deepEqual(res.profilePatch.avoids, "");
+  assert.deepEqual(res.profilePatch.memory, ["Existing fact"]);
+  assert.equal(Coach.chatFor(u, TODAY).length, 2);
+  assert.equal(u.coach.chat.resetAt, 2000);
+  assert.equal(u.coach.chat.updatedAt, 2000);
+
+  // Stale cloud copy with 8 messages at updatedAt 1300 must not resurrect undone messages
+  const staleRemote = { chat: { date: TODAY, updatedAt: 1300, messages: Array.from({ length: 8 }, (_, i) => ({ role: "user", text: "x" + i })) } };
+  assert.equal(Coach.mergeCoach(u.coach, staleRemote).chat.messages.length, 2);
+});
+
 // "unavailable" sticks until the next init(), so this test re-inits when done and can sit anywhere.
 test("send: unavailable (old Worker) drops the just-sent question", async () => {
   initCoach();

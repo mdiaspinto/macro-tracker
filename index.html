@@ -312,6 +312,14 @@
   .act-macros{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
   .act-macros label{display:flex;flex-direction:column;gap:4px;font-size:12.5px;font-weight:700;color:var(--muted)}
   .act-macros input{text-align:center;padding:8px 6px}
+  .chat-turn{align-self:flex-end;display:flex;flex-direction:column;align-items:flex-end;max-width:85%;gap:4px}
+  .chat-turn .chat-msg.me{max-width:100%}
+  .chat-undo{display:inline-flex;align-items:center;gap:4px;min-height:30px;padding:2px 8px;border:none;border-radius:8px;background:transparent;color:var(--muted);font:inherit;font-size:12.5px;font-weight:600;cursor:pointer}
+  .chat-undo:hover,.chat-undo:focus-visible{color:var(--text);background:color-mix(in srgb,var(--line) 55%,transparent)}
+  .chat-undo .ic{width:14px;height:14px}
+  .chat-stop{display:inline-flex;align-items:center;gap:6px;background:color-mix(in srgb,var(--over) 14%,var(--panel));color:var(--over);border:1.5px solid color-mix(in srgb,var(--over) 45%,transparent)}
+  .chat-stop .ic{width:15px;height:15px;fill:currentColor}
+  .chat-stop[hidden],#chatSend[hidden]{display:none}
   .chat-head-actions{display:flex;align-items:center;gap:6px}
   .chat-new{min-height:36px;padding:0 10px;font-size:13px}
   .chat-new[hidden]{display:none}
@@ -1328,6 +1336,7 @@
     <form class="chat-form" id="chatForm">
       <input id="chatInput" type="text" maxlength="500" autocomplete="off" enterkeyhint="send" data-i18n-ph="chatPh">
       <button class="btn btn-primary" id="chatSend" type="submit" data-i18n="chatSend">Send</button>
+      <button class="btn chat-stop" id="chatStop" type="button" data-chat-stop hidden></button>
     </form>
   </div>
 </div>
@@ -1440,12 +1449,12 @@
 
 <div class="toast" id="toast"></div>
 
-<script src="icons.js?v=20261119"></script>
+<script src="icons.js?v=20261218"></script>
 <script src="charts.js?v=20261119"></script>
 <script src="brain.js?v=20261119"></script>
 <script src="game.js?v=20261119"></script>
 <script src="adapt.js?v=20261217"></script>
-<script src="coach.js?v=20261217"></script>
+<script src="coach.js?v=20261218"></script>
 <script src="shop.js?v=20261119"></script>
 <script src="demo.js?v=20261119"></script>
 <script src="tour.js?v=20261119"></script>
@@ -1686,6 +1695,7 @@ const T = {
     actProfileAsk:"Update {field}?", actProfileApplied:"About me updated",
     actField_likes:"Foods you love", actField_avoids:"Foods you avoid", actField_tone:"Coach tone", actField_activity:"Activity level",
     chatPending:"Your last message wasn't answered yet.",
+    chatStop:"Stop", chatPaused:"Response paused.", chatUndo:"Undo", chatUndone:"Turn undone", chatUndoneReverted:"Turn undone and changes reverted",
     chatError:"Your coach couldn't answer just now.", chatRetry:"Try again", insEmpty:"Log at least two weigh-ins to see what drove the change.",
     insGained:"You gained {kg} in {days} days", insLost:"You lost {kg} in {days} days", insSame:"Your weight held steady over {days} days",
     insStatAte:"Ate / day", insStatMaint:"Maintenance", insStatExpected:"Expected from food", insStatActual:"Actual change",
@@ -1895,6 +1905,7 @@ const T = {
     actProfileAsk:"¿Actualizar {field}?", actProfileApplied:"Sobre mí actualizado",
     actField_likes:"Comidas que te encantan", actField_avoids:"Comidas que evitas", actField_tone:"Tono del coach", actField_activity:"Nivel de actividad",
     chatPending:"Tu último mensaje aún no tiene respuesta.",
+    chatStop:"Detener", chatPaused:"Respuesta en pausa.", chatUndo:"Deshacer", chatUndone:"Turno deshecho", chatUndoneReverted:"Turno deshecho y cambios revertidos",
     chatError:"Tu coach no pudo responder ahora.", chatRetry:"Intentar de nuevo", insEmpty:"Registra al menos dos pesajes para ver qué causó el cambio.",
     insGained:"Subiste {kg} en {days} días", insLost:"Bajaste {kg} en {days} días", insSame:"Tu peso se mantuvo estable en {days} días",
     insStatAte:"Comido / día", insStatMaint:"Mantenimiento", insStatExpected:"Esperado por comida", insStatActual:"Cambio real",
@@ -3952,7 +3963,7 @@ function requestCoachNote(){
   if(!demoMode && curTab==="tracker" && celebrateReady && cloudEnabled() && session && profile().coachOn!==false) Coach.ensureNote(user(), todayStr());
 }
 const CHAT_UI_KEY = "macroTracker.chatUi.v1";
-let chatWaiting=false, chatError=false;
+let chatWaiting=false, chatError=false, chatPaused=false, chatGen=0;
 function readChatUi(){ try{ return JSON.parse(sessionStorage.getItem(CHAT_UI_KEY)||"null")||{}; }catch(e){ return {}; } }
 function writeChatUi(patch){
   try{
@@ -3963,7 +3974,7 @@ function writeChatUi(patch){
 }
 function openChat(fromRestore){
   if(!session || profile().coachOn===false) return;
-  chatError=false;
+  chatError=false; chatPaused=false;
   document.getElementById("chatOverlay").classList.add("on");
   const ui=readChatUi(), inp=document.getElementById("chatInput");
   if(ui.userId===user().id && typeof ui.draft==="string" && !inp.value) inp.value=ui.draft;
@@ -3978,11 +3989,31 @@ function closeChat(){
   maybeStartTour();
 }
 function startNewChat(){
-  if(chatWaiting) return;
+  chatGen++;
+  if(chatWaiting) Coach.cancel();
+  chatWaiting=false; chatError=false; chatPaused=false;
   Coach.clearChat(user(), todayStr(), Date.now());
-  chatError=false;
   writeChatUi({ cardKey:null, cardDraft:null });
   save(); renderChat();
+}
+function stopChat(){
+  if(!chatWaiting) return;
+  Coach.cancel();
+}
+function undoChat(i){
+  chatGen++;
+  if(chatWaiting){ Coach.cancel(); chatWaiting=false; }
+  const u=user(), p=profile(u);
+  const res=Coach.undoTo(u, i, p, Date.now());
+  if(!res.undone) return;
+  if(res.profilePatch) saveProfile(res.profilePatch, true);
+  chatError=false; chatPaused=false;
+  const inp=document.getElementById("chatInput");
+  if(inp && res.text){ inp.value=res.text; writeChatUi({ draft:res.text, cardKey:null, cardDraft:null }); }
+  else writeChatUi({ cardKey:null, cardDraft:null });
+  save(); renderAll(); renderMemoryList(); renderTargets(); renderUserList();
+  if(inp) inp.focus();
+  toast(t(res.revertedCount>0 ? "chatUndoneReverted" : "chatUndone"));
 }
 function currentCardDraft(key){
   const card=document.querySelector(".mem-card");
@@ -4009,7 +4040,10 @@ function renderChat(){
   const caret=activeId && typeof activeEl.selectionStart==="number" ? activeEl.selectionStart : null;
   const kept=key ? currentCardDraft(key) : null;
   log.innerHTML = (msgs.length ? "" : `<p class="chat-empty">${t("chatEmpty")}</p>`)
-    + msgs.map((m,i)=>`<div class="chat-msg ${m.role==="assistant" ? "bot" : "me"}">${escapeHtml(m.text)}</div>`+actionCard(m,i,pending,kept,key,u)).join("")
+    + msgs.map((m,i)=> m.role==="user"
+        ? `<div class="chat-turn"><div class="chat-msg me">${escapeHtml(m.text)}</div><button type="button" class="chat-undo" data-chat-undo="${i}" aria-label="${escapeAttr(t("chatUndo"))}">${Icons.svg("undo-2")}${t("chatUndo")}</button></div>`
+        : `<div class="chat-msg bot">${escapeHtml(m.text)}</div>`+actionCard(m,i,pending,kept,key,u)
+      ).join("")
     + (chatWaiting ? `<div class="chat-msg bot typing" role="status" aria-label="${escapeAttr(t("chatTyping"))}"><span></span><span></span><span></span></div>` : "");
   log.scrollTop=log.scrollHeight;
   if(activeId){
@@ -4019,11 +4053,16 @@ function renderChat(){
   const unanswered = !chatWaiting && Coach.hasUnanswered(msgs);
   document.getElementById("chatStatus").innerHTML = capped ? `<span>${t("chatCapped")}</span>`
     : chatError ? `<span class="err">${t("chatError")}</span><button class="btn btn-ghost" data-chat-retry>${t("chatRetry")}</button>`
+    : chatPaused && unanswered ? `<span>${t("chatPaused")}</span><button class="btn btn-ghost" data-chat-retry>${t("chatRetry")}</button>`
     : unanswered ? `<span>${t("chatPending")}</span><button class="btn btn-ghost" data-chat-retry>${t("chatRetry")}</button>`
     : left!=null && left<=5 ? `<span>${t("chatLeft",{n:left})}</span>` : "";
   document.getElementById("chatNew").hidden = !msgs.length || chatWaiting;
   document.getElementById("chatInput").disabled=capped;
-  document.getElementById("chatSend").disabled=capped || chatWaiting;
+  const sendBtn=document.getElementById("chatSend"), stopBtn=document.getElementById("chatStop");
+  sendBtn.hidden = chatWaiting;
+  sendBtn.disabled = capped || chatWaiting;
+  stopBtn.hidden = !chatWaiting;
+  stopBtn.innerHTML = Icons.svg("square") + escapeHtml(t("chatStop"));
 }
 function actionNoteKey(a, state){
   if(a.type==="remember_fact") return state==="saved"||state==="applied" ? "memSaved" : "memNotSaved";
@@ -4111,6 +4150,7 @@ function answerAction(i, yes){
       const r=Coach.saveFact(p, proposed.fact);
       saveProfile({memory:r.memory, memoryDeclined:r.memoryDeclined}, true);
       msg.actionState = msg.rememberState = r.status==="added" || r.status==="duplicate" ? "saved" : "full";
+      if(r.status==="added") msg.actionUndo = { type:"remember_fact", fact:r.memory[r.memory.length-1] };
       toastText = t(r.status==="added" ? "memAdded" : r.status==="duplicate" ? "memDup" : "memFull");
     } else {
       const r=Coach.applyAction(u, proposed, p, Date.now());
@@ -4118,6 +4158,7 @@ function answerAction(i, yes){
       if(r.profilePatch) saveProfile(r.profilePatch, true);
       msg.action = r.action;
       msg.actionState = "applied";
+      if(r.undo) msg.actionUndo = r.undo;
       toastText = a.type==="set_targets" ? t("actTargetsApplied")
         : a.type==="set_goal" ? t("actGoalApplied",{goal:t(r.action.goal)})
         : t("actProfileApplied");
@@ -4136,10 +4177,15 @@ function answerAction(i, yes){
 // text = new question; no text = retry the unanswered history.
 async function sendChat(text){
   if(chatWaiting) return;
-  chatWaiting=true; chatError=false; renderChat();
+  const gen = ++chatGen;
+  chatWaiting=true; chatError=false; chatPaused=false; renderChat();
   try{ await Coach.send(user(), todayStr(), text); }
-  catch(e){ chatError = e.kind!=="capped"; }
-  finally{ chatWaiting=false; renderChat(); }
+  catch(e){
+    if(gen!==chatGen) return;
+    if(e.kind==="aborted"){ chatPaused=true; chatError=false; }
+    else chatError = e.kind!=="capped";
+  }
+  finally{ if(gen===chatGen){ chatWaiting=false; renderChat(); } }
 }
 document.getElementById("chatInput").addEventListener("input",e=>{
   writeChatUi({ draft:e.target.value });
@@ -4176,7 +4222,10 @@ document.getElementById("chatLog").addEventListener("change", onCardEdit);
 document.getElementById("chatOverlay").addEventListener("click",e=>{
   if(e.target.id==="chatOverlay"||e.target.closest("[data-close-chat]")){ closeChat(); return; }
   if(e.target.closest("[data-chat-new]")){ startNewChat(); return; }
-  if(e.target.closest("[data-chat-retry]")) sendChat();
+  if(e.target.closest("[data-chat-stop]")){ stopChat(); return; }
+  if(e.target.closest("[data-chat-retry]")){ sendChat(); return; }
+  const undoBtn=e.target.closest("[data-chat-undo]");
+  if(undoBtn){ undoChat(Number(undoBtn.dataset.chatUndo)); return; }
   const y=e.target.closest("[data-act-yes]"), n=e.target.closest("[data-act-no]");
   if(y) answerAction(Number(y.dataset.actYes), true); else if(n) answerAction(Number(n.dataset.actNo), false);
 });

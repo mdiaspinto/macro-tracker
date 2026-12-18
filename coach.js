@@ -141,23 +141,76 @@ const Coach = (() => {
     const a = v.action, p = prof || (user && user.profile) || {};
     if (a.type === "set_targets") {
       if (!user.targets || typeof user.targets !== "object") user.targets = {};
+      const cur = user.targets[a.goal];
+      const prev = cur ? { p: Number(cur.p), c: Number(cur.c), f: Number(cur.f) } : null;
       user.targets[a.goal] = { p: a.p, c: a.c, f: a.f };
       // Bump adaptive.at so cross-device mergeUser keeps the new targets.
       user.adaptive = Object.assign({}, user.adaptive, { at: now || Date.now() });
-      return { status: "applied", action: a };
+      return { status: "applied", action: a, undo: prev ? { type: "set_targets", goal: a.goal, prev } : null };
     }
     if (a.type === "set_goal") {
+      const prev = goalOf(user);
       user.goal = a.goal;
-      return { status: "applied", action: a };
+      return { status: "applied", action: a, undo: { type: "set_goal", prev } };
     }
     if (a.type === "remember_fact") {
       const r = saveFact(p, a.fact);
-      return { status: r.status, action: a, profilePatch: { memory: r.memory, memoryDeclined: r.memoryDeclined } };
+      return {
+        status: r.status,
+        action: a,
+        profilePatch: { memory: r.memory, memoryDeclined: r.memoryDeclined },
+        undo: r.status === "added" ? { type: "remember_fact", fact: a.fact } : null,
+      };
     }
     if (a.type === "update_profile") {
-      return { status: "applied", action: a, profilePatch: { [a.field]: a.value } };
+      const prev = p[a.field] == null ? "" : p[a.field];
+      return { status: "applied", action: a, profilePatch: { [a.field]: a.value }, undo: { type: "update_profile", field: a.field, prev } };
     }
     return { status: "invalid", reason: "unknown_type" };
+  }
+
+  // Rewind chat to just before message `index` and revert any coach actions applied after it.
+  function undoTo(user, index, prof, now) {
+    const c = user && user.coach && user.coach.chat;
+    if (!c || !Array.isArray(c.messages) || typeof index !== "number" || index < 0 || index >= c.messages.length) {
+      return { undone: false, text: "", revertedCount: 0, profilePatch: null };
+    }
+    const ts = now || Date.now();
+    const removed = c.messages.slice(index);
+    c.messages = c.messages.slice(0, index);
+    c.updatedAt = ts;
+    c.resetAt = ts;
+    const p = prof || (user && user.profile) || {};
+    let mem = list(p.memory), memChanged = false, revertedCount = 0;
+    const patch = {};
+    for (let i = removed.length - 1; i >= 0; i--) {
+      const m = removed[i], u = m && m.actionUndo;
+      const wasApplied = m && (m.actionState === "applied" || m.actionState === "saved" || m.rememberState === "saved");
+      if (!u || !wasApplied) continue;
+      if (u.type === "set_targets" && u.prev && (u.goal === "lean" || u.goal === "bulk")) {
+        if (!user.targets || typeof user.targets !== "object") user.targets = {};
+        user.targets[u.goal] = { p: Number(u.prev.p), c: Number(u.prev.c), f: Number(u.prev.f) };
+        user.adaptive = Object.assign({}, user.adaptive, { at: ts });
+        revertedCount++;
+      } else if (u.type === "set_goal" && (u.prev === "lean" || u.prev === "bulk")) {
+        user.goal = u.prev;
+        revertedCount++;
+      } else if (u.type === "update_profile" && typeof u.field === "string") {
+        patch[u.field] = u.prev;
+        revertedCount++;
+      } else if (u.type === "remember_fact" && typeof u.fact === "string") {
+        const next = removeMemory({ memory: mem }, u.fact);
+        if (next.length !== mem.length) { mem = next; memChanged = true; revertedCount++; }
+      }
+    }
+    if (memChanged) patch.memory = mem;
+    const first = removed[0];
+    return {
+      undone: true,
+      text: first && first.role === "user" && typeof first.text === "string" ? first.text : "",
+      revertedCount,
+      profilePatch: Object.keys(patch).length ? patch : null,
+    };
   }
 
   // Index of the latest suggestion if nobody has answered it yet, else -1 (older suggestions are never revived).
@@ -244,6 +297,7 @@ const Coach = (() => {
       if (!o) return m;
       const patch = {};
       if (!m.actionState && o.actionState) patch.actionState = o.actionState;
+      if (!m.actionUndo && o.actionUndo) patch.actionUndo = o.actionUndo;
       if (!m.rememberState && o.rememberState) patch.rememberState = o.rememberState;
       return Object.keys(patch).length ? Object.assign({}, m, patch) : m;
     });
@@ -290,7 +344,7 @@ const Coach = (() => {
 
   /* ---- network glue (browser) ---- */
   // cfg: {url, getToken, hasSession, getProfile(user), getUser(id), onChange}
-  let cfg = {}, unavailable = false;
+  let cfg = {}, unavailable = false, activeChatReq = null;
   const tried = new Set(), capped = new Set(), left = {};
   const keyOf = (user, today) => user.id + ":" + today;
   const changed = () => { if (cfg.onChange) cfg.onChange(); };
@@ -298,7 +352,13 @@ const Coach = (() => {
   const profOf = user => (cfg.getProfile ? cfg.getProfile(user) : undefined);
   const ready = () => !!(cfg.url && !unavailable && (!cfg.hasSession || cfg.hasSession()));
 
-  function init(options) { cfg = options || {}; unavailable = false; capped.clear(); }
+  function init(options) { cfg = options || {}; unavailable = false; activeChatReq = null; capped.clear(); }
+  function cancel() {
+    if (!activeChatReq || !activeChatReq.ctrl) return false;
+    activeChatReq.aborted = true;
+    activeChatReq.ctrl.abort();
+    return true;
+  }
   function coachOf(user) {
     if (!user.coach || typeof user.coach !== "object") user.coach = {};
     if (!user.coach.notes || typeof user.coach.notes !== "object") user.coach.notes = {};
@@ -317,6 +377,8 @@ const Coach = (() => {
 
   async function post(kind, payload) {
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const req = kind === "chat" && ctrl ? { ctrl, aborted: false } : null;
+    if (req) activeChatReq = req;
     const timer = ctrl ? setTimeout(() => ctrl.abort(), FETCH_MS) : null;
     try {
       const opts = {
@@ -326,12 +388,15 @@ const Coach = (() => {
       };
       if (ctrl) opts.signal = ctrl.signal;
       const r = await fetch(cfg.url, opts);
+      if (req && req.aborted) return { status: "aborted", body: {} };
       const body = await r.json().catch(() => ({}));
+      if (req && req.aborted) return { status: "aborted", body: {} };
       return { status: classify(kind, r.status, body), body };
     } catch (e) {
-      return { status: "error", body: {} };
+      return { status: req && req.aborted ? "aborted" : "error", body: {} };
     } finally {
       if (timer) clearTimeout(timer);
+      if (req && activeChatReq === req) activeChatReq = null;
     }
   }
 
@@ -367,6 +432,7 @@ const Coach = (() => {
     if (text) { chat.messages.push({ role: "user", text }); chat.updatedAt = Date.now(); changed(); }
     const res = await post("chat", { kind: "chat", lang: langOf(user), summary: summary(user, today, profOf(user)), messages: chat.messages.slice(-CHAT_SENT) });
     if (res.status !== "ok") {
+      if (res.status === "aborted") throw fail("aborted");
       if (res.status === "unavailable") unavailable = true;
       if (res.status === "capped") capped.add(keyOf(user, today));
       // No answer will ever come today: drop the question so a reload doesn't show it unanswered.
@@ -404,8 +470,8 @@ const Coach = (() => {
   return {
     summary, normFact, canSuggest, addMemory, removeMemory, declineMemory, saveFact, forgetFact,
     memoryOf: p => list((p || {}).memory), draftKey, actionDraftKey, keepDraft, canRemember,
-    actionOf, validateAction, applyAction, pendingRemember, pendingAction, hasUnanswered,
-    mergeCoach, classify, init, noteFor, chatFor, clearChat, ensureNote, send, available, isCapped, remainingFor,
+    actionOf, validateAction, applyAction, undoTo, pendingRemember, pendingAction, hasUnanswered,
+    mergeCoach, classify, init, cancel, noteFor, chatFor, clearChat, ensureNote, send, available, isCapped, remainingFor,
   };
 })();
 if (typeof module !== "undefined") module.exports = Coach; else window.Coach = Coach;
