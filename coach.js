@@ -335,11 +335,27 @@ const Coach = (() => {
     const b = body || {};
     if (status === 200) {
       if (kind === "note") return typeof b.note === "string" && b.note.trim() ? "ok" : "error";
+      if (kind === "transcribe") return typeof b.text === "string" ? "ok" : "error";
       return typeof b.reply === "string" && b.reply.trim() ? "ok" : "error";
     }
     if (status === 400 && b.error === "no_facts") return "unavailable";
     if (status === 429 && b.error === "daily_limit") return "capped";
     return "error";
+  }
+
+  const AUDIO_MIMES = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg;codecs=opus"];
+  function pickAudioMime(isSupported) {
+    if (typeof isSupported !== "function") return "";
+    for (let i = 0; i < AUDIO_MIMES.length; i++) {
+      try { if (isSupported(AUDIO_MIMES[i])) return AUDIO_MIMES[i]; } catch (e) {}
+    }
+    return "";
+  }
+  function appendTranscript(draft, text) {
+    const a = String(draft == null ? "" : draft).trim();
+    const b = String(text == null ? "" : text).replace(/\s+/g, " ").trim();
+    if (!b) return a.slice(0, 500);
+    return (a ? a + " " + b : b).slice(0, 500);
   }
 
   /* ---- network glue (browser) ---- */
@@ -511,6 +527,14 @@ const Coach = (() => {
     return { reply: res.body.reply, remaining };
   }
 
+  async function transcribe(user, base64Audio) {
+    const fail = kind => Object.assign(new Error(kind), { kind });
+    if (!ready()) throw fail(unavailable ? "unavailable" : "error");
+    const res = await post("transcribe", { kind: "transcribe", lang: langOf(user), audio: base64Audio });
+    if (res.status !== "ok") throw fail(res.status);
+    return { text: String(res.body.text || "").trim() };
+  }
+
   const available = () => !unavailable;
   const isCapped = (user, today) => capped.has(keyOf(user, today));
   const remainingFor = (user, today) => { const n = left[keyOf(user, today)]; return typeof n === "number" ? n : null; };
@@ -519,7 +543,7 @@ const Coach = (() => {
     summary, normFact, canSuggest, addMemory, removeMemory, declineMemory, saveFact, forgetFact,
     memoryOf: p => list((p || {}).memory), draftKey, actionDraftKey, keepDraft, canRemember,
     actionOf, validateAction, applyAction, undoTo, pendingRemember, pendingAction, hasUnanswered,
-    mergeCoach, classify, init, cancel, noteFor, chatFor, clearChat, ensureNote, send, available, isCapped, remainingFor,
+    mergeCoach, classify, pickAudioMime, appendTranscript, init, cancel, noteFor, chatFor, clearChat, ensureNote, send, transcribe, available, isCapped, remainingFor,
   };
 })();
 if (typeof module !== "undefined") module.exports = Coach; else window.Coach = Coach;

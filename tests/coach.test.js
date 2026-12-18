@@ -524,6 +524,32 @@ test("send: streams SSE deltas and phases, stores validated action, and falls ba
   assert.equal(Coach.chatFor(u, TODAY)[3].text, "Plain json ok");
 });
 
+// ---- voice-to-text ----
+test("voice helpers: pickAudioMime, appendTranscript, classify transcribe, and Coach.transcribe", async () => {
+  assert.equal(Coach.pickAudioMime(m => m === "audio/mp4"), "audio/mp4");
+  assert.equal(Coach.pickAudioMime(m => m === "audio/webm;codecs=opus" || m === "audio/mp4"), "audio/webm;codecs=opus");
+  assert.equal(Coach.pickAudioMime(() => false), "");
+
+  assert.equal(Coach.appendTranscript("", "  Hola coach  "), "Hola coach");
+  assert.equal(Coach.appendTranscript("Hola", "qué ceno hoy"), "Hola qué ceno hoy");
+  assert.equal(Coach.appendTranscript("x".repeat(495), "1234567890").length, 500);
+
+  assert.equal(Coach.classify("transcribe", 200, { text: "Hola" }), "ok");
+  assert.equal(Coach.classify("transcribe", 200, { text: "" }), "ok");
+  assert.equal(Coach.classify("transcribe", 400, { error: "no_facts" }), "unavailable");
+  assert.equal(Coach.classify("transcribe", 429, { error: "daily_limit" }), "capped");
+
+  const u = fixture();
+  let sent;
+  stubFetch(async (url, opts) => {
+    sent = JSON.parse(opts.body);
+    return { status: 200, json: async () => ({ text: "  Ceno salmón  " }) };
+  });
+  const out = await Coach.transcribe(u, "AAAA");
+  assert.deepEqual(sent, { kind: "transcribe", lang: "es", audio: "AAAA" });
+  assert.deepEqual(out, { text: "Ceno salmón" });
+});
+
 // "unavailable" sticks until the next init(), so this test re-inits when done and can sit anywhere.
 test("send: unavailable (old Worker) drops the just-sent question", async () => {
   initCoach();

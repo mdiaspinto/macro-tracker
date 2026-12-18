@@ -493,3 +493,42 @@ test("chat stream: empty output emits error event and consumes no cap", async ()
   assert.deepEqual(events[events.length - 1], { error: "bad_model_output" });
   assert.equal(e.COACH_LIMITS.m.size, 0);
 });
+
+// ---- voice-to-text (Whisper Large v3 Turbo) ----
+test("transcribe: calls whisper-large-v3-turbo with base64 audio and lang, strips data URL prefix, allows >40KB", async () => {
+  const calls = [];
+  const e = { ...env(), AI: { run: async (model, input) => {
+    calls.push({ model, input });
+    return { text: "  Quiero subir mi proteína a 125 gramos  " };
+  } } };
+  const bigAudio = "AAAA".repeat(15000); // 60KB > 40KB text cap, well under 2MB audio cap
+  const r = await handle(req({ kind: "transcribe", lang: "es", audio: "data:audio/mp4;base64," + bigAudio }), e, { verifyToken: async () => "leonor" });
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { text: "Quiero subir mi proteína a 125 gramos" });
+  assert.equal(calls[0].model, "@cf/openai/whisper-large-v3-turbo");
+  assert.equal(calls[0].input.audio, bigAudio);
+  assert.equal(calls[0].input.task, "transcribe");
+  assert.equal(calls[0].input.language, "es");
+  assert.equal(calls[0].input.vad_filter, true);
+  assert.equal(e.COACH_LIMITS.m.size, 1);
+});
+
+test("transcribe: invalid/missing audio -> 400; silence -> 200 empty without cap; 61st -> 429", async () => {
+  const e = { ...env(), AI: { run: async (model, input) => ({ text: input.audio === "QUIET" ? "   " : "ok" }) } };
+  const bad = await handle(req({ kind: "transcribe", lang: "en", audio: "not!base64$$$" }), e, { verifyToken: async () => "leonor" });
+  assert.equal(bad.status, 400);
+  assert.deepEqual(await bad.json(), { error: "no_audio" });
+
+  const silent = await handle(req({ kind: "transcribe", lang: "en", audio: "QUIET" }), e, { verifyToken: async () => "leonor" });
+  assert.equal(silent.status, 200);
+  assert.deepEqual(await silent.json(), { text: "" });
+  assert.equal(e.COACH_LIMITS.m.size, 0, "silence and bad audio never consume cap");
+
+  for (let i = 0; i < 60; i++) {
+    const ok = await handle(req({ kind: "transcribe", lang: "en", audio: "AAAA" }), e, { verifyToken: async () => "leonor" });
+    assert.equal(ok.status, 200);
+  }
+  const over = await handle(req({ kind: "transcribe", lang: "en", audio: "AAAA" }), e, { verifyToken: async () => "leonor" });
+  assert.equal(over.status, 429);
+  assert.deepEqual(await over.json(), { error: "daily_limit" });
+});
