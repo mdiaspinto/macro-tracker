@@ -563,6 +563,17 @@ test("voice helpers: pickAudioMime, appendTranscript, classify transcribe, and C
   assert.equal(dv.getUint16(34, true), 16);    // 16-bit PCM
   assert.ok(dv.getInt16(44, true) > 15000);
   assert.ok(dv.getInt16(46, true) < -15000);
+
+  // Silence detection, trimming, and quiet-mic normalization
+  assert.equal(Coach.audioPeak(new Float32Array(100)), 0);
+  assert.equal(Coach.prepareSpeech(new Float32Array(1600), 16000).silent, true);
+  const quiet = new Float32Array(16000); // 1 s at 16 kHz: 0.4 s silence + 0.2 s quiet speech (0.04) + 0.4 s silence
+  for (let i = 6400; i < 9600; i++) quiet[i] = i % 2 ? 0.04 : -0.04;
+  const prep = Coach.prepareSpeech(quiet, 16000);
+  assert.equal(prep.silent, false);
+  assert.ok(prep.samples.length < quiet.length, "leading/trailing silence trimmed");
+  assert.ok(Coach.audioPeak(prep.samples) > 0.4, "quiet speech normalized up");
+  assert.ok(Coach.audioPeak(prep.samples) <= 0.85, "never clipped");
 });
 
 // "unavailable" sticks until the next init(), so this test re-inits when done and can sit anywhere.
