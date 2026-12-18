@@ -22,7 +22,7 @@ test("data has no emoji", () => {
   ["brain.js", "game.js"].forEach(f => assert.ok(!EMOJI.test(fs.readFileSync(path.join(__dirname, "..", f), "utf8")), f));
 });
 test("new icons exist", () => {
-  ["gift", "lock", "award", "scale", "zap", "party-popper", "globe", "points", "square", "undo-2"].forEach(n => assert.ok(Icons.NAMES.includes(n), n));
+  ["gift", "lock", "award", "scale", "zap", "party-popper", "globe", "points", "square", "undo-2", "mic"].forEach(n => assert.ok(Icons.NAMES.includes(n), n));
 });
 test("sprite symbols hold only shapes, with no nested svg wrapper", () => {
   const s = Icons.sprite();
