@@ -548,6 +548,21 @@ test("voice helpers: pickAudioMime, appendTranscript, classify transcribe, and C
   const out = await Coach.transcribe(u, "AAAA");
   assert.deepEqual(sent, { kind: "transcribe", lang: "es", audio: "AAAA" });
   assert.deepEqual(out, { text: "Ceno salmón" });
+
+  // 16 kHz mono 16-bit PCM WAV encoder (resamples 48 kHz -> 16 kHz)
+  const samples = new Float32Array(480); // 10 ms at 48 kHz -> 160 samples at 16 kHz
+  samples[0] = 0.5; samples[3] = -0.5;
+  const wav = Coach.encodeWav16k(samples, 48000);
+  assert.equal(wav instanceof Uint8Array, true);
+  assert.equal(wav.length, 44 + 160 * 2);
+  assert.equal(String.fromCharCode(wav[0], wav[1], wav[2], wav[3]), "RIFF");
+  assert.equal(String.fromCharCode(wav[8], wav[9], wav[10], wav[11]), "WAVE");
+  const dv = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
+  assert.equal(dv.getUint16(22, true), 1);     // mono
+  assert.equal(dv.getUint32(24, true), 16000); // 16 kHz
+  assert.equal(dv.getUint16(34, true), 16);    // 16-bit PCM
+  assert.ok(dv.getInt16(44, true) > 15000);
+  assert.ok(dv.getInt16(46, true) < -15000);
 });
 
 // "unavailable" sticks until the next init(), so this test re-inits when done and can sit anywhere.

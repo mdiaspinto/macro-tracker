@@ -1471,7 +1471,7 @@
 <script src="brain.js?v=20261119"></script>
 <script src="game.js?v=20261119"></script>
 <script src="adapt.js?v=20261217"></script>
-<script src="coach.js?v=20261218c"></script>
+<script src="coach.js?v=20261218d"></script>
 <script src="shop.js?v=20261119"></script>
 <script src="demo.js?v=20261119"></script>
 <script src="tour.js?v=20261119"></script>
@@ -3992,6 +3992,26 @@ let chatWaiting=false, chatError=false, chatPaused=false, chatGen=0, chatStreamT
 let voiceState="idle", voiceRec=null, voiceStream=null, voiceChunks=[], voiceTick=null, voiceStart=0, voiceAborted=false, voiceNotice="", voiceGen=0;
 const voiceSupported = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && typeof MediaRecorder !== "undefined");
 const fmtVoiceSec = s => Math.floor(s/60) + ":" + String(s%60).padStart(2,"0");
+async function blobToWavBlob(blob){
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if(!AC) return blob;
+  const ctx = new AC();
+  try{
+    const ab = await blob.arrayBuffer();
+    const audio = await ctx.decodeAudioData(ab.slice(0));
+    const nCh = audio.numberOfChannels || 1, len = audio.length;
+    const mono = new Float32Array(len);
+    for(let ch=0; ch<nCh; ch++){
+      const data = audio.getChannelData(ch);
+      for(let i=0; i<len; i++) mono[i] += data[i] / nCh;
+    }
+    return new Blob([Coach.encodeWav16k(mono, audio.sampleRate)], { type:"audio/wav" });
+  }catch(e){
+    return blob;
+  }finally{
+    try{ ctx.close(); }catch(e){}
+  }
+}
 function blobToBase64(blob){
   return new Promise((resolve, reject) => {
     const r = new FileReader();
@@ -4035,7 +4055,10 @@ async function startVoice(){
       if(wasAborted || !chunks.length){ voiceState="idle"; renderChat(); return; }
       voiceState="transcribing"; renderChat();
       try{
-        const b64 = await blobToBase64(new Blob(chunks, { type: rec.mimeType || mime || "audio/webm" }));
+        const rawBlob = new Blob(chunks, { type: rec.mimeType || mime || "audio/webm" });
+        const wavBlob = await blobToWavBlob(rawBlob);
+        if(gen!==voiceGen) return;
+        const b64 = await blobToBase64(wavBlob);
         if(gen!==voiceGen) return;
         const out = await Coach.transcribe(user(), b64);
         if(gen!==voiceGen) return;
@@ -4057,7 +4080,7 @@ async function startVoice(){
       }
     };
     voiceState="recording"; voiceStart=Date.now();
-    rec.start();
+    rec.start(250);
     voiceTick = setInterval(()=>{
       const sec = Math.floor((Date.now()-voiceStart)/1000);
       if(sec>=MAX_VOICE_SEC){ stopVoice(); return; }

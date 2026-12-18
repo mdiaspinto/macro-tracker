@@ -357,6 +357,28 @@ const Coach = (() => {
     if (!b) return a.slice(0, 500);
     return (a ? a + " " + b : b).slice(0, 500);
   }
+  // Encodes Float32 mono PCM samples (at srcRate Hz) into a 16 kHz 16-bit mono RIFF/WAVE Uint8Array.
+  function encodeWav16k(samples, srcRate) {
+    const targetRate = 16000;
+    const ratio = srcRate > 0 ? srcRate / targetRate : 1;
+    const len = samples && samples.length ? Math.max(1, Math.round(samples.length / ratio)) : 0;
+    const buf = new ArrayBuffer(44 + len * 2);
+    const dv = new DataView(buf);
+    const wr = (off, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(off + i, s.charCodeAt(i)); };
+    wr(0, "RIFF"); dv.setUint32(4, 36 + len * 2, true); wr(8, "WAVE");
+    wr(12, "fmt "); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+    dv.setUint32(24, targetRate, true); dv.setUint32(28, targetRate * 2, true);
+    dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+    wr(36, "data"); dv.setUint32(40, len * 2, true);
+    const last = samples ? samples.length - 1 : 0;
+    for (let i = 0; i < len; i++) {
+      const pos = i * ratio, idx = Math.floor(pos), frac = pos - idx;
+      const a = samples[Math.min(idx, last)] || 0, b = samples[Math.min(idx + 1, last)] || a;
+      const v = Math.max(-1, Math.min(1, a + (b - a) * frac));
+      dv.setInt16(44 + i * 2, v < 0 ? Math.round(v * 0x8000) : Math.round(v * 0x7fff), true);
+    }
+    return new Uint8Array(buf);
+  }
 
   /* ---- network glue (browser) ---- */
   // cfg: {url, getToken, hasSession, getProfile(user), getUser(id), onChange}
@@ -543,7 +565,7 @@ const Coach = (() => {
     summary, normFact, canSuggest, addMemory, removeMemory, declineMemory, saveFact, forgetFact,
     memoryOf: p => list((p || {}).memory), draftKey, actionDraftKey, keepDraft, canRemember,
     actionOf, validateAction, applyAction, undoTo, pendingRemember, pendingAction, hasUnanswered,
-    mergeCoach, classify, pickAudioMime, appendTranscript, init, cancel, noteFor, chatFor, clearChat, ensureNote, send, transcribe, available, isCapped, remainingFor,
+    mergeCoach, classify, pickAudioMime, appendTranscript, encodeWav16k, init, cancel, noteFor, chatFor, clearChat, ensureNote, send, transcribe, available, isCapped, remainingFor,
   };
 })();
 if (typeof module !== "undefined") module.exports = Coach; else window.Coach = Coach;
