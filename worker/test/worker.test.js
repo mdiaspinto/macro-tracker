@@ -509,7 +509,23 @@ test("transcribe: calls whisper-large-v3-turbo with base64 audio and lang, strip
   assert.equal(calls[0].input.audio, bigAudio);
   assert.equal(calls[0].input.task, "transcribe");
   assert.equal(calls[0].input.language, "es");
-  assert.equal(calls[0].input.vad_filter, true);
+  assert.equal(calls[0].input.vad_filter, false);
+  assert.equal(e.COACH_LIMITS.m.size, 1);
+});
+
+test("transcribe: falls back to @cf/openai/whisper byte array when turbo returns empty or throws", async () => {
+  const calls = [];
+  const e = { ...env(), AI: { run: async (model, input) => {
+    calls.push({ model, input });
+    if (model === "@cf/openai/whisper-large-v3-turbo") return { text: "" };
+    return { text: "Fallback heard you" };
+  } } };
+  const r = await handle(req({ kind: "transcribe", lang: "en", audio: "AAAA" }), e, { verifyToken: async () => "leonor" });
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { text: "Fallback heard you" });
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].model, "@cf/openai/whisper");
+  assert.equal(Array.isArray(calls[1].input.audio), true);
   assert.equal(e.COACH_LIMITS.m.size, 1);
 });
 
