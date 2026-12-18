@@ -379,6 +379,35 @@ const Coach = (() => {
     }
     return new Uint8Array(buf);
   }
+  function audioPeak(samples) {
+    let peak = 0;
+    if (!samples || !samples.length) return 0;
+    for (let i = 0; i < samples.length; i++) {
+      const v = Math.abs(samples[i]);
+      if (v > peak) peak = v;
+    }
+    return peak;
+  }
+  // Detects dead/silent mics, trims leading/trailing silence, and normalizes quiet speech up for Whisper.
+  function prepareSpeech(samples, srcRate) {
+    const peak = audioPeak(samples);
+    if (peak < 0.005) return { silent: true, peak, samples };
+    const thresh = Math.max(0.004, peak * 0.08);
+    const pad = Math.round((srcRate || 16000) * 0.15);
+    let start = 0, end = samples.length - 1;
+    while (start < samples.length && Math.abs(samples[start]) < thresh) start++;
+    while (end > start && Math.abs(samples[end]) < thresh) end--;
+    start = Math.max(0, start - pad);
+    end = Math.min(samples.length, end + pad + 1);
+    const slice = samples.slice(start, end);
+    const gain = peak < 0.5 ? Math.min(12, 0.75 / peak) : 1;
+    if (gain > 1.05) {
+      const out = new Float32Array(slice.length);
+      for (let i = 0; i < slice.length; i++) out[i] = Math.max(-0.98, Math.min(0.98, slice[i] * gain));
+      return { silent: false, peak, samples: out };
+    }
+    return { silent: false, peak, samples: slice };
+  }
 
   /* ---- network glue (browser) ---- */
   // cfg: {url, getToken, hasSession, getProfile(user), getUser(id), onChange}
@@ -565,7 +594,7 @@ const Coach = (() => {
     summary, normFact, canSuggest, addMemory, removeMemory, declineMemory, saveFact, forgetFact,
     memoryOf: p => list((p || {}).memory), draftKey, actionDraftKey, keepDraft, canRemember,
     actionOf, validateAction, applyAction, undoTo, pendingRemember, pendingAction, hasUnanswered,
-    mergeCoach, classify, pickAudioMime, appendTranscript, encodeWav16k, init, cancel, noteFor, chatFor, clearChat, ensureNote, send, transcribe, available, isCapped, remainingFor,
+    mergeCoach, classify, pickAudioMime, appendTranscript, encodeWav16k, audioPeak, prepareSpeech, init, cancel, noteFor, chatFor, clearChat, ensureNote, send, transcribe, available, isCapped, remainingFor,
   };
 })();
 if (typeof module !== "undefined") module.exports = Coach; else window.Coach = Coach;

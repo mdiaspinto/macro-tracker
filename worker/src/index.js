@@ -269,12 +269,18 @@ const extractTranscript = (out) =>
   typeof out?.text === "string" ? out.text.trim()
     : typeof out?.result?.text === "string" ? out.result.text.trim() : "";
 
-// vad_filter: false avoids aggressively dropping short browser-recorded clips;
+// Uses vad_filter + condition_on_previous_text: false to avoid "Thank you." silence hallucinations;
 // falls back to @cf/openai/whisper (byte array) if turbo returns empty or fails.
 const defaultTranscribe = (env) => async ({ model, audio, language }) => {
   let primaryErr = null;
   try {
-    const out = await env.AI.run(model, { audio, task: "transcribe", language, vad_filter: false });
+    const out = await env.AI.run(model, {
+      audio,
+      task: "transcribe",
+      language,
+      vad_filter: true,
+      condition_on_previous_text: false,
+    });
     const text = extractTranscript(out);
     if (text || model === TRANSCRIBE_FALLBACK_MODEL) return { text };
   } catch (err) {
