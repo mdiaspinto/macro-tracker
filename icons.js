@@ -36,6 +36,7 @@ const Icons = (() => {
     "zap": '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/>',
     // Custom icon (not Lucide): a coin with a five-point star inside, in the same stroke style.
     "points": '<circle cx="12" cy="12" r="10"/><path d="M12.00 7.00 L13.29 10.22 L16.76 10.45 L14.09 12.68 L14.94 16.05 L12.00 14.20 L9.06 16.05 L9.91 12.68 L7.24 10.45 L10.71 10.22Z"/>',
+    "mic": '<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/>',
     "square": '<rect width="18" height="18" x="3" y="3" rx="2"/>',
     "undo-2": '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/>',
     "x": '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',

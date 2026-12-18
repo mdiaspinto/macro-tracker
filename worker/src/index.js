@@ -9,8 +9,10 @@ import { KNOWLEDGE } from "./knowledge.js";
 
 const DEFAULT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const CHAT_MODEL = "@cf/qwen/qwen3.8-27b";
+const TRANSCRIBE_MODEL = "@cf/openai/whisper-large-v3-turbo";
 const MAX_BODY_BYTES = 40000;
-const DAILY_LIMITS = { weight: 20, note: 3, chat: 30 };
+const MAX_AUDIO_BODY_BYTES = 2000000;
+const DAILY_LIMITS = { weight: 20, note: 3, chat: 30, transcribe: 60 };
 const MAX_CHAT_MESSAGES = 10;
 const PROFILE_FIELDS = new Set(["likes", "avoids", "tone", "activity"]);
 
@@ -261,6 +263,15 @@ const defaultStreamGenerate = (env) => async ({ model, system, messages, maxToke
     ...modelParams(model, maxTokens),
   });
 
+const defaultTranscribe = (env) => async ({ model, audio, language }) =>
+  env.AI.run(model, { audio, task: "transcribe", language, vad_filter: true });
+
+function cleanAudioBase64(raw) {
+  if (typeof raw !== "string") return "";
+  const stripped = raw.replace(/^data:[^,]*,/i, "").replace(/\s+/g, "");
+  return stripped.length >= 4 && /^[A-Za-z0-9+/=]+$/.test(stripped) ? stripped : "";
+}
+
 // Splits live streamed prose from an optional trailing <action>{...}</action> tag
 // while holding back only the shortest suffix that could start "<action>".
 function createActionSplitter() {
@@ -453,7 +464,7 @@ export async function handle(request, env, deps = {}) {
   if (!username || !allowed.includes(username.toLowerCase())) return json({ error: "unauthorized" }, 401, headers);
 
   const raw = await request.text();
-  if (raw.length > MAX_BODY_BYTES) return json({ error: "too_large" }, 413, headers);
+  if (raw.length > MAX_AUDIO_BODY_BYTES) return json({ error: "too_large" }, 413, headers);
   let body;
   try {
     body = JSON.parse(raw);
@@ -462,7 +473,26 @@ export async function handle(request, env, deps = {}) {
   }
   if (!body || typeof body !== "object") return json({ error: "bad_json" }, 400, headers);
 
-  const kind = body.kind === "note" || body.kind === "chat" ? body.kind : "weight";
+  const kind = body.kind === "note" || body.kind === "chat" || body.kind === "transcribe" ? body.kind : "weight";
+  if (kind !== "transcribe" && raw.length > MAX_BODY_BYTES) return json({ error: "too_large" }, 413, headers);
+
+  if (kind === "transcribe") {
+    const audio = cleanAudioBase64(body.audio);
+    if (!audio) return json({ error: "no_audio" }, 400, headers);
+    const cap = await capFor(env, "transcribe", username);
+    if (cap.left <= 0) return json({ error: "daily_limit" }, 429, headers);
+    const transcribe = deps.transcribe || defaultTranscribe(env);
+    try {
+      const out = await transcribe({ model: env.TRANSCRIBE_MODEL || TRANSCRIBE_MODEL, audio, language: lang(body) });
+      const text = typeof out?.text === "string" ? out.text.trim() : "";
+      if (text) await cap.use();
+      return json({ text }, 200, headers);
+    } catch (error) {
+      console.error("transcribe error", error?.message || error);
+      return json({ error: "upstream" }, 502, headers);
+    }
+  }
+
   if (kind === "weight" && (!body.facts || typeof body.facts !== "object")) return json({ error: "no_facts" }, 400, headers);
   const built = buildRequest(kind, body);
   if (!built) return json({ error: "no_message" }, 400, headers);

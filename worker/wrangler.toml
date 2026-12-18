@@ -11,9 +11,10 @@ ALLOWED_USERS = "mdiaspinto,leonor"
 # Pages allowed to call this Worker.
 ALLOWED_ORIGINS = "https://mdiaspinto.github.io,http://localhost:8765"
 EMAIL_DOMAIN = "macro-tracker-d8908.firebaseapp.com"
-# Primary chat model and fallback/utility model on Cloudflare Workers AI.
+# Primary chat model, fallback/utility model, and speech-to-text model on Cloudflare Workers AI.
 CHAT_MODEL = "@cf/qwen/qwen3.8-27b"
 DEFAULT_MODEL = "@cf/google/gemma-4-26b-a4b-it"
+TRANSCRIBE_MODEL = "@cf/openai/whisper-large-v3-turbo"
 
 # Open-weight model on Workers AI (billed to this Cloudflare account; free daily allowance).
 [ai]
