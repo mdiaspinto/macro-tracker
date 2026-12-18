@@ -479,6 +479,51 @@ test("applyAction returns undo snapshots and undoTo reverts messages and applied
   assert.equal(Coach.mergeCoach(u.coach, staleRemote).chat.messages.length, 2);
 });
 
+// ---- streaming chat (SSE) ----
+test("send: streams SSE deltas and phases, stores validated action, and falls back to JSON for older Worker", async () => {
+  const u = fixture();
+  u.id = "stream1";
+  const enc = new TextEncoder();
+  let sentBody;
+  stubFetch(async (url, opts) => {
+    sentBody = JSON.parse(opts.body);
+    return {
+      status: 200,
+      headers: { get: k => (k.toLowerCase() === "content-type" ? "text/event-stream; charset=utf-8" : null) },
+      body: new ReadableStream({
+        start(c) {
+          c.enqueue(enc.encode('data: {"phase":"thinking"}\n\n'));
+          c.enqueue(enc.encode('data: {"delta":"Hola "}\n\n'));
+          c.enqueue(enc.encode('data: {"delta":"Leonor."}\n\n'));
+          c.enqueue(enc.encode('data: {"done":true,"reply":"Hola Leonor.","remaining":24,"action":{"type":"set_targets","goal":"lean","p":120,"c":180,"f":45}}\n\n'));
+          c.close();
+        },
+      }),
+    };
+  });
+  const phases = [], deltas = [];
+  const res = await Coach.send(u, TODAY, "Sube mi proteína", { onPhase: p => phases.push(p), onDelta: d => deltas.push(d) });
+  assert.equal(sentBody.stream, true);
+  assert.deepEqual(phases, ["thinking"]);
+  assert.deepEqual(deltas, ["Hola ", "Hola Leonor."]);
+  assert.deepEqual(res, { reply: "Hola Leonor.", remaining: 24 });
+  assert.deepEqual(Coach.chatFor(u, TODAY)[1], {
+    role: "assistant",
+    text: "Hola Leonor.",
+    action: { type: "set_targets", goal: "lean", p: 120, c: 180, f: 45 },
+  });
+
+  // Older deployed Worker returning plain JSON still works seamlessly when callbacks are passed
+  stubFetch(async () => ({
+    status: 200,
+    headers: { get: k => (k.toLowerCase() === "content-type" ? "application/json" : null) },
+    json: async () => ({ reply: "Plain json ok", remaining: 23 }),
+  }));
+  const res2 = await Coach.send(u, TODAY, "Second?", { onDelta: () => {} });
+  assert.deepEqual(res2, { reply: "Plain json ok", remaining: 23 });
+  assert.equal(Coach.chatFor(u, TODAY)[3].text, "Plain json ok");
+});
+
 // "unavailable" sticks until the next init(), so this test re-inits when done and can sit anywhere.
 test("send: unavailable (old Worker) drops the just-sent question", async () => {
   initCoach();

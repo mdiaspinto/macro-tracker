@@ -400,3 +400,96 @@ test("action & memory rules live in the chat prompt only, with honesty guardrail
   assert.doesNotMatch(note.system, /reveal nothing lasting|memoryDeclined|set_targets/);
   assert.doesNotMatch(weight.system, /reveal nothing lasting|memoryDeclined|set_targets/);
 });
+
+// ---- streaming chat (SSE) ----
+function sseStream(events) {
+  const enc = new TextEncoder();
+  return new ReadableStream({
+    start(controller) {
+      for (const ev of events) {
+        const line = typeof ev === "string" ? ev : `data: ${JSON.stringify(ev)}\n\n`;
+        controller.enqueue(enc.encode(line));
+      }
+      controller.close();
+    },
+  });
+}
+async function readSse(response) {
+  const text = await response.text();
+  return text.split("\n\n").filter(Boolean).map((block) => {
+    const m = block.match(/^data:\s*(.*)$/m);
+    return m ? JSON.parse(m[1]) : null;
+  }).filter(Boolean);
+}
+
+test("chat stream: streams deltas without json_schema, reports thinking phase, strips split <action> tag", async () => {
+  const calls = [];
+  const e = { ...env(), AI: { run: async (model, input) => {
+    calls.push({ model, input });
+    return sseStream([
+      { choices: [{ delta: { reasoning_content: "checking macros" } }] },
+      { choices: [{ delta: { content: "Keep intake < 1600 kcal. " } }] },
+      { choices: [{ delta: { content: "Tap apply below.\n<act" } }] },
+      { choices: [{ delta: { content: 'ion>{"type":"set_targets","goal":"lean","p":125,"c":125,"f":42}</action>' } }] },
+      { choices: [{ delta: {}, finish_reason: "stop" }] },
+      "data: [DONE]\n\n",
+    ]);
+  } } };
+  const r = await handle(req({ kind: "chat", stream: true, lang: "en", summary: {}, messages: msgs(1) }), e, { verifyToken: async () => "leonor" });
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get("Content-Type"), /text\/event-stream/);
+  const events = await readSse(r);
+  assert.equal(calls[0].model, "@cf/qwen/qwen3.8-27b");
+  assert.equal(calls[0].input.stream, true);
+  assert.equal(calls[0].input.response_format, undefined);
+  assert.equal(calls[0].input.reasoning_effort, "low");
+
+  assert.deepEqual(events[0], { phase: "thinking" });
+  const deltas = events.filter((x) => typeof x.delta === "string").map((x) => x.delta).join("");
+  assert.equal(deltas, "Keep intake < 1600 kcal. Tap apply below.\n");
+  assert.ok(!deltas.includes("<action"));
+  const done = events.find((x) => x.done);
+  assert.deepEqual(done, {
+    done: true,
+    reply: "Keep intake < 1600 kcal. Tap apply below.",
+    remaining: 29,
+    action: { type: "set_targets", goal: "lean", p: 125, c: 125, f: 42 },
+  });
+  assert.equal(e.COACH_LIMITS.m.size, 1);
+});
+
+test("chat stream: falls back silently to Gemma 4 when primary stream fails before output", async () => {
+  const models = [];
+  const e = { ...env(), AI: { run: async (model, input) => {
+    models.push({ model, stream: input.stream, thinking: input.chat_template_kwargs });
+    if (model === "@cf/qwen/qwen3.8-27b") throw new Error("upstream 503");
+    return sseStream([
+      { choices: [{ delta: { content: "Fallback streamed reply" } }] },
+      { choices: [{ delta: {}, finish_reason: "stop" }] },
+      "data: [DONE]\n\n",
+    ]);
+  } } };
+  const errLog = console.error;
+  console.error = () => {};
+  try {
+    const r = await handle(req({ kind: "chat", stream: true, lang: "en", summary: {}, messages: msgs(1) }), e, { verifyToken: async () => "leonor" });
+    const events = await readSse(r);
+    const done = events.find((x) => x.done);
+    assert.deepEqual(done, { done: true, reply: "Fallback streamed reply", remaining: 29 });
+  } finally {
+    console.error = errLog;
+  }
+  assert.equal(models.length, 2);
+  assert.equal(models[1].model, "@cf/google/gemma-4-26b-a4b-it");
+  assert.equal(models[1].stream, true);
+  assert.deepEqual(models[1].thinking, { enable_thinking: false });
+  assert.equal(e.COACH_LIMITS.m.size, 1);
+});
+
+test("chat stream: empty output emits error event and consumes no cap", async () => {
+  const e = { ...env(), AI: { run: async () => sseStream([{ choices: [{ delta: { content: "   " }, finish_reason: "stop" }] }, "data: [DONE]\n\n"]) } };
+  const r = await handle(req({ kind: "chat", stream: true, lang: "en", summary: {}, messages: msgs(1) }), e, { verifyToken: async () => "leonor" });
+  const events = await readSse(r);
+  assert.deepEqual(events[events.length - 1], { error: "bad_model_output" });
+  assert.equal(e.COACH_LIMITS.m.size, 0);
+});
