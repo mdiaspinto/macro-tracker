@@ -375,11 +375,17 @@ const Coach = (() => {
     coachOf(user).chat = { date: today, messages: [], updatedAt: ts, resetAt: ts };
   }
 
-  async function post(kind, payload) {
+  async function post(kind, payload, streamOpts) {
     const ctrl = typeof AbortController !== "undefined" ? new AbortController() : null;
     const req = kind === "chat" && ctrl ? { ctrl, aborted: false } : null;
     if (req) activeChatReq = req;
-    const timer = ctrl ? setTimeout(() => ctrl.abort(), FETCH_MS) : null;
+    let timer = null;
+    const armTimer = () => {
+      if (!ctrl) return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => ctrl.abort(), FETCH_MS);
+    };
+    armTimer();
     try {
       const opts = {
         method: "POST",
@@ -389,6 +395,43 @@ const Coach = (() => {
       if (ctrl) opts.signal = ctrl.signal;
       const r = await fetch(cfg.url, opts);
       if (req && req.aborted) return { status: "aborted", body: {} };
+      const ct = (r.headers && typeof r.headers.get === "function" && r.headers.get("content-type")) || "";
+      if (streamOpts && r.status === 200 && ct.indexOf("text/event-stream") >= 0 && r.body && typeof r.body.getReader === "function") {
+        const reader = r.body.getReader();
+        const dec = new TextDecoder();
+        let buf = "", acc = "", doneBody = null, errBody = null;
+        try {
+          while (true) {
+            armTimer();
+            const chunk = await reader.read();
+            if (req && req.aborted) { try { reader.cancel(); } catch (e) {} return { status: "aborted", body: {} }; }
+            if (chunk.done) break;
+            buf += dec.decode(chunk.value, { stream: true });
+            let nl;
+            while ((nl = buf.indexOf("\n")) >= 0) {
+              const line = buf.slice(0, nl).trim();
+              buf = buf.slice(nl + 1);
+              if (line.indexOf("data:") !== 0) continue;
+              const raw = line.slice(5).trim();
+              if (!raw || raw === "[DONE]") continue;
+              let ev;
+              try { ev = JSON.parse(raw); } catch (e) { continue; }
+              if (ev.phase && streamOpts.onPhase) streamOpts.onPhase(ev.phase);
+              if (typeof ev.delta === "string" && ev.delta) {
+                acc += ev.delta;
+                if (streamOpts.onDelta) streamOpts.onDelta(acc);
+              }
+              if (ev.done) doneBody = ev;
+              if (ev.error) errBody = ev;
+            }
+          }
+        } finally {
+          try { reader.releaseLock(); } catch (e) {}
+        }
+        if (req && req.aborted) return { status: "aborted", body: {} };
+        if (doneBody) return { status: classify(kind, 200, doneBody), body: doneBody };
+        return { status: "error", body: errBody || {} };
+      }
       const body = await r.json().catch(() => ({}));
       if (req && req.aborted) return { status: "aborted", body: {} };
       return { status: classify(kind, r.status, body), body };
@@ -423,14 +466,18 @@ const Coach = (() => {
   }
 
   // Adds `text` (if any) as the user's message and asks for a reply; without text it retries the current history.
-  // Rejects with err.kind = "capped" | "unavailable" | "error".
-  async function send(user, today, text) {
+  // Optional opts: { onDelta(partialText), onPhase(phase) } enables SSE token streaming.
+  // Rejects with err.kind = "capped" | "unavailable" | "aborted" | "error".
+  async function send(user, today, text, opts) {
     const fail = kind => Object.assign(new Error(kind), { kind });
     if (!ready()) throw fail(unavailable ? "unavailable" : "error");
     if (capped.has(keyOf(user, today))) throw fail("capped");
     const chat = todayChat(user, today);
     if (text) { chat.messages.push({ role: "user", text }); chat.updatedAt = Date.now(); changed(); }
-    const res = await post("chat", { kind: "chat", lang: langOf(user), summary: summary(user, today, profOf(user)), messages: chat.messages.slice(-CHAT_SENT) });
+    const wantStream = !!(opts && (opts.onDelta || opts.onPhase));
+    const payload = { kind: "chat", lang: langOf(user), summary: summary(user, today, profOf(user)), messages: chat.messages.slice(-CHAT_SENT) };
+    if (wantStream) payload.stream = true;
+    const res = await post("chat", payload, wantStream ? opts : null);
     if (res.status !== "ok") {
       if (res.status === "aborted") throw fail("aborted");
       if (res.status === "unavailable") unavailable = true;
@@ -459,6 +506,7 @@ const Coach = (() => {
     targetChat.messages.push(msg);
     targetChat.updatedAt = Date.now();
     left[keyOf(user, today)] = remaining;
+    if (opts && opts.onFinish) opts.onFinish();
     changed();
     return { reply: res.body.reply, remaining };
   }
