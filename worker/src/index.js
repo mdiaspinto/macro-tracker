@@ -6,7 +6,7 @@
 // low daily volume); Gemma 4 26B A4B handles daily notes, weight breakdowns,
 // and acts as the automatic silent fallback for chat.
 import { Buffer } from "node:buffer";
-import { KNOWLEDGE } from "./knowledge.js";
+import { URGENT_RULES, selectKnowledge } from "./knowledge.js";
 
 const DEFAULT_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const CHAT_MODEL = "@cf/qwen/qwen3.8-27b";
@@ -17,6 +17,8 @@ const MAX_AUDIO_BODY_BYTES = 4000000;
 const DAILY_LIMITS = { weight: 20, note: 3, chat: 30, transcribe: 60 };
 const MAX_CHAT_MESSAGES = 10;
 const PROFILE_FIELDS = new Set(["likes", "avoids", "tone", "activity"]);
+const TOKEN_CACHE_TTL_MS = 5 * 60 * 1000;
+const tokenCache = new Map();
 
 const SYSTEM = `You explain a person's weight change between two weigh-ins, inside their personal food-tracking app.
 
@@ -103,7 +105,7 @@ ${COACH_RULES}`;
 
 const CHAT_SYSTEM = `You are the coach inside a personal food-tracking app that also scores how brain-friendly the week's eating is. You answer the person's questions about their food, week, and goals.
 
-The first user message begins with a JSON summary the app calculated: profile, this week's brain-food bar and missing categories, streak, level, points to the next level, average calories and protein over this week's completed days (Monday to yesterday; null when none) against targets, active goal ("lean" or "bulk"), full macro targets (protein, carbs, fat, calories), latest weight in kg (when logged), "today" (calories and protein eaten so far today, a partial day: never judge it as a full day), and yesterday's meals. Use it to ground your answers.
+The first user message begins with a JSON summary the app calculated: name, profile, this week's brain-food bar and missing categories, streak, level, points to the next level, active goal ("lean" or "bulk"), full macro targets (protein, carbs, fat, calories), averages over this week's completed days (Monday to yesterday; null when none), recentDays (last 7 logged days with calories, protein, carbs, fat), weights (recent weigh-ins with date and kg, plus latest weightKg in macros), "today" (calories, protein, carbs, fat, and meals eaten so far today, a partial day: never judge it as a full day), and yesterday's meals. Use these numbers directly when asked about weight, diet, or macros.
 
 Length: quick questions get 2-4 sentences; questions asking to explain something (a condition, a symptom, the evidence for a food or habit) can use up to about 200 words. Plain prose; a short list only when it genuinely helps.
 
@@ -123,7 +125,7 @@ Actions:
   - Never: questions that reveal nothing lasting about them (what has more protein, a recipe), a passing mood or a single bad day, facts about other people that do not affect them, anything you would have to infer or guess (never turn "I'm always tired" into a condition).
   - Write it as a short fact in the language given by "lang", third person without a name, at most 60 characters, for example "Struggles to sleep" or "Le cuesta dormir". Do not ask in your reply whether to remember it: the app shows a confirmation card.
 
-${KNOWLEDGE}`;
+${URGENT_RULES}`;
 
 const PROMPTS = {
   weight: { system: SYSTEM, schema: WEIGHT_SCHEMA, maxTokens: 2000 },
@@ -133,7 +135,7 @@ const PROMPTS = {
 
 const CHAT_STREAM_SYSTEM = `You are the coach inside a personal food-tracking app that also scores how brain-friendly the week's eating is. You answer the person's questions about their food, week, and goals.
 
-The first user message begins with a JSON summary the app calculated: profile, this week's brain-food bar and missing categories, streak, level, points to the next level, average calories and protein over this week's completed days (Monday to yesterday; null when none) against targets, active goal ("lean" or "bulk"), full macro targets (protein, carbs, fat, calories), latest weight in kg (when logged), "today" (calories and protein eaten so far today, a partial day: never judge it as a full day), and yesterday's meals. Use it to ground your answers.
+The first user message begins with a JSON summary the app calculated: name, profile, this week's brain-food bar and missing categories, streak, level, points to the next level, active goal ("lean" or "bulk"), full macro targets (protein, carbs, fat, calories), averages over this week's completed days (Monday to yesterday; null when none), recentDays (last 7 logged days with calories, protein, carbs, fat), weights (recent weigh-ins with date and kg, plus latest weightKg in macros), "today" (calories, protein, carbs, fat, and meals eaten so far today, a partial day: never judge it as a full day), and yesterday's meals. Use these numbers directly when asked about weight, diet, or macros.
 
 Length: quick questions get 2-4 sentences; questions asking to explain something (a condition, a symptom, the evidence for a food or habit) can use up to about 200 words. Plain prose; a short list only when it genuinely helps.
 
@@ -153,7 +155,7 @@ Reply format and actions:
      <action>{"type":"remember_fact","fact":"Le cuesta dormir"}</action>
 - If no action applies, end your reply normally with no <action> tag.
 
-${KNOWLEDGE}`;
+${URGENT_RULES}`;
 
 function cors(origin, env) {
   const allowed = env.ALLOWED_ORIGINS.split(",").map((s) => s.trim());
@@ -172,8 +174,11 @@ function json(body, status, headers) {
   });
 }
 
-// Checks a Firebase ID token with Google and returns the app username, or null.
+// Checks a Firebase ID token with Google (cached in Worker memory for 5 min) and returns the app username, or null.
 async function usernameFromToken(idToken, env) {
+  const now = Date.now();
+  const hit = tokenCache.get(idToken);
+  if (hit && hit.exp > now) return hit.username;
   const r = await fetch(
     `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${env.FIREBASE_API_KEY}`,
     { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ idToken }) },
@@ -181,7 +186,12 @@ async function usernameFromToken(idToken, env) {
   if (!r.ok) return null;
   const email = (await r.json()).users?.[0]?.email || "";
   const suffix = "@" + env.EMAIL_DOMAIN;
-  return email.endsWith(suffix) ? email.slice(0, -suffix.length) : null;
+  const username = email.endsWith(suffix) ? email.slice(0, -suffix.length) : null;
+  if (username) {
+    if (tokenCache.size >= 64) tokenCache.clear();
+    tokenCache.set(idToken, { username, exp: now + TOKEN_CACHE_TTL_MS });
+  }
+  return username;
 }
 
 // Today's (UTC) cap for `kind` and `username`: `left` is the uses remaining
@@ -237,33 +247,45 @@ function buildRequest(kind, body) {
   if (kind === "note") return { messages: [{ role: "user", content: context }] };
   const turns = chatTurns(body.messages);
   if (!turns.length) return null;
-  turns[0].content = `${context}\n\n${turns[0].content}`;
-  return { messages: turns };
+  const kn = selectKnowledge(turns);
+  const knBlock = kn ? `\n\n${kn}` : "";
+  turns[0].content = `${context}${knBlock}\n\n${turns[0].content}`;
+  return { messages: turns, knChars: kn.length };
 }
 
+// Thinking off on both Gemma 4 and Qwen 3.8: avoids 15-25s hidden chain-of-thought stalls
+// on Turn 1 while keeping Qwen 3.8's full 27B dense weights for warm Spanish and actions.
 function modelParams(model, maxTokens) {
   const base = { max_completion_tokens: maxTokens, temperature: 0.6 };
-  if (model.includes("gemma-4")) return { ...base, chat_template_kwargs: { enable_thinking: false } };
-  if (model.includes("qwen3.8")) return { ...base, reasoning_effort: "low" };
+  if (model.includes("gemma-4") || model.includes("qwen3.8")) {
+    return { ...base, chat_template_kwargs: { enable_thinking: false } };
+  }
   return base;
 }
 
-const defaultGenerate = (env) => async ({ model, system, messages, schema, maxTokens }) => {
-  const out = await env.AI.run(model, {
+const aiOptions = (sessionKey) => (sessionKey ? { headers: { "x-session-affinity": sessionKey } } : undefined);
+
+const defaultGenerate = (env) => async ({ model, system, messages, schema, maxTokens, sessionKey }) => {
+  const opts = aiOptions(sessionKey);
+  const input = {
     messages: [{ role: "system", content: system }, ...messages],
     response_format: { type: "json_schema", json_schema: { name: "out", schema, strict: true } },
     ...modelParams(model, maxTokens),
-  });
+  };
+  const out = opts ? await env.AI.run(model, input, opts) : await env.AI.run(model, input);
   const choice = out?.choices?.[0];
   return { text: choice?.message?.content || "", finish: choice?.finish_reason };
 };
 
-const defaultStreamGenerate = (env) => async ({ model, system, messages, maxTokens }) =>
-  env.AI.run(model, {
+const defaultStreamGenerate = (env) => async ({ model, system, messages, maxTokens, sessionKey }) => {
+  const opts = aiOptions(sessionKey);
+  const input = {
     messages: [{ role: "system", content: system }, ...messages],
     stream: true,
     ...modelParams(model, maxTokens),
-  });
+  };
+  return opts ? env.AI.run(model, input, opts) : env.AI.run(model, input);
+};
 
 const extractTranscript = (out) =>
   typeof out?.text === "string" ? out.text.trim()
@@ -377,7 +399,7 @@ async function* iterAiSse(stream) {
   }
 }
 
-function streamChatResponse({ streamGenerate, built, attempts, cap, headers }) {
+function streamChatResponse({ streamGenerate, built, attempts, cap, headers, sessionKey }) {
   const enc = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
@@ -385,7 +407,8 @@ function streamChatResponse({ streamGenerate, built, attempts, cap, headers }) {
       let lastError = "upstream";
       for (let i = 0; i < attempts.length; i++) {
         const attempt = attempts[i];
-        let emittedAny = false, sentThinking = false, replyAcc = "", finishReason = null;
+        const t0 = Date.now();
+        let ttftMs = null, emittedAny = false, sentThinking = false, replyAcc = "", finishReason = null;
         const splitter = createActionSplitter();
         try {
           const aiStream = await streamGenerate({
@@ -393,6 +416,7 @@ function streamChatResponse({ streamGenerate, built, attempts, cap, headers }) {
             system: CHAT_STREAM_SYSTEM,
             messages: built.messages,
             maxTokens: attempt.maxTokens,
+            sessionKey,
           });
           for await (const part of iterAiSse(aiStream)) {
             if (part.reasoning && !emittedAny && !sentThinking) {
@@ -401,12 +425,22 @@ function streamChatResponse({ streamGenerate, built, attempts, cap, headers }) {
             }
             if (part.content) {
               const out = splitter.push(part.content);
-              if (out) { emittedAny = true; replyAcc += out; send({ delta: out }); }
+              if (out) {
+                if (ttftMs === null) ttftMs = Date.now() - t0;
+                emittedAny = true;
+                replyAcc += out;
+                send({ delta: out });
+              }
             }
             if (part.finish) finishReason = part.finish;
           }
           const { tail, action } = splitter.finish();
-          if (tail) { emittedAny = true; replyAcc += tail; send({ delta: tail }); }
+          if (tail) {
+            if (ttftMs === null) ttftMs = Date.now() - t0;
+            emittedAny = true;
+            replyAcc += tail;
+            send({ delta: tail });
+          }
           const reply = replyAcc.trim();
           if (finishReason === "length" && !reply) {
             lastError = "truncated";
@@ -419,6 +453,7 @@ function streamChatResponse({ streamGenerate, built, attempts, cap, headers }) {
             break;
           }
           await cap.use();
+          console.log("chat timing", { model: attempt.model, ttftMs, totalMs: Date.now() - t0, sysChars: CHAT_STREAM_SYSTEM.length, knChars: built.knChars || 0 });
           const remember = action && action.type === "remember_fact" ? action.fact : "";
           send({ done: true, reply, remaining: cap.left - 1, ...(action ? { action } : {}), ...(remember ? { remember } : {}) });
           controller.close();
@@ -506,8 +541,28 @@ export async function handle(request, env, deps = {}) {
   }
   if (!body || typeof body !== "object") return json({ error: "bad_json" }, 400, headers);
 
-  const kind = body.kind === "note" || body.kind === "chat" || body.kind === "transcribe" ? body.kind : "weight";
+  const kind = body.kind === "note" || body.kind === "chat" || body.kind === "transcribe" || body.kind === "warm" ? body.kind : "weight";
   if (kind !== "transcribe" && raw.length > MAX_BODY_BYTES) return json({ error: "too_large" }, 413, headers);
+
+  const sessionKey = `chat:${username.toLowerCase()}`;
+
+  // Pre-warms the static chat system prompt in GPU KV cache when the user opens chat (0 cap used).
+  if (kind === "warm") {
+    const model = env.CHAT_MODEL || CHAT_MODEL;
+    try {
+      await env.AI.run(
+        model,
+        {
+          messages: [{ role: "system", content: CHAT_STREAM_SYSTEM }, { role: "user", content: "ok" }],
+          ...modelParams(model, 1),
+        },
+        aiOptions(sessionKey),
+      );
+    } catch (error) {
+      console.error("warm error", model, error?.message || error);
+    }
+    return json({ ok: true }, 200, headers);
+  }
 
   if (kind === "transcribe") {
     const audio = cleanAudioBase64(body.audio);
@@ -543,7 +598,7 @@ export async function handle(request, env, deps = {}) {
 
   if (kind === "chat" && body.stream === true) {
     const streamGenerate = deps.streamGenerate || defaultStreamGenerate(env);
-    return streamChatResponse({ streamGenerate, built, attempts, cap, headers });
+    return streamChatResponse({ streamGenerate, built, attempts, cap, headers, sessionKey });
   }
 
   let lastError = "upstream";
@@ -556,6 +611,7 @@ export async function handle(request, env, deps = {}) {
         messages: built.messages,
         schema: prompt.schema,
         maxTokens: attempt.maxTokens,
+        sessionKey: kind === "chat" ? sessionKey : undefined,
       });
       if (finish === "length") {
         lastError = "truncated";

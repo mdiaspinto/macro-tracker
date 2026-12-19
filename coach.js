@@ -19,6 +19,11 @@ const Coach = (() => {
     const keys = Object.keys(w).filter(d => (!today || d <= today) && Number(w[d]) > 0).sort();
     return keys.length ? Number(w[keys[keys.length - 1]]) : null;
   }
+  function recentWeights(user, today) {
+    const w = user && user.weights;
+    if (!w || typeof w !== "object") return [];
+    return Object.keys(w).filter(d => (!today || d <= today) && Number(w[d]) > 0).sort().slice(-6).map(d => ({ date: d, kg: Number(w[d]) }));
+  }
 
   // Remembered facts (profile.memory) and ones the person said no to (profile.memoryDeclined).
   const list = v => (Array.isArray(v) ? v.filter(x => typeof x === "string" && x.trim()) : []);
@@ -245,17 +250,25 @@ const Coach = (() => {
     const ws = B.weekScore(u, today), lv = B.levelFor(B.lifetimePoints(u, today));
     const totals = d => {
       const ms = eatenMeals(u, d), sum = k => ms.reduce((a, m) => a + (Number(m[k]) || 0), 0);
-      return { n: ms.length, kcal: sum("ap") * 4 + sum("ac") * 4 + sum("af") * 9, protein: sum("ap") };
+      const p0 = sum("ap"), c0 = sum("ac"), f0 = sum("af");
+      return { n: ms.length, kcal: p0 * 4 + c0 * 4 + f0 * 9, protein: p0, carbs: c0, fat: f0, meals: ms.map(m => String(m.name || "").trim()).filter(Boolean).slice(0, 8) };
     };
     // Weekly averages cover completed days only (Monday..yesterday); today's partial day is reported separately.
-    let days = 0, kcal = 0, protein = 0;
+    let days = 0, kcal = 0, protein = 0, carbs = 0, fat = 0;
     for (let d = ws.start; d < today; d = addDays(d, 1)) {
       const x = totals(d);
-      if (x.n) { days++; kcal += x.kcal; protein += x.protein; }
+      if (x.n) { days++; kcal += x.kcal; protein += x.protein; carbs += x.carbs; fat += x.fat; }
+    }
+    // Last 7 completed days (so Monday morning or sparse weeks still give real nutrition history).
+    const recentDays = [];
+    for (let d = addDays(today, -7); d < today; d = addDays(d, 1)) {
+      const x = totals(d);
+      if (x.n) recentDays.push({ date: d, kcal: Math.round(x.kcal), p: Math.round(x.protein), c: Math.round(x.carbs), f: Math.round(x.fat) });
     }
     const now = totals(today);
     const goal = goalOf(u), t = u.targets && u.targets[goal];
     return {
+      name: typeof u.name === "string" ? u.name : "",
       profile: p,
       lang: langOf(u),
       week: {
@@ -270,13 +283,17 @@ const Coach = (() => {
         avgKcal: days ? Math.round(kcal / days) : null,
         kcalTarget: t ? Math.round((Number(t.p) || 0) * 4 + (Number(t.c) || 0) * 4 + (Number(t.f) || 0) * 9) : null,
         avgProtein: days ? Math.round(protein / days) : null,
+        avgCarbs: days ? Math.round(carbs / days) : null,
+        avgFat: days ? Math.round(fat / days) : null,
         proteinTarget: t ? Number(t.p) || 0 : null,
         carbsTarget: t ? Number(t.c) || 0 : null,
         fatTarget: t ? Number(t.f) || 0 : null,
         weightKg: latestWeight(u, today),
       },
-      today: { kcal: Math.round(now.kcal), protein: Math.round(now.protein) },
+      today: { kcal: Math.round(now.kcal), protein: Math.round(now.protein), carbs: Math.round(now.carbs), fat: Math.round(now.fat), meals: now.meals },
       yesterday: eatenMeals(u, addDays(today, -1)).map(m => String(m.name || "").trim()).filter(Boolean).slice(0, 8),
+      recentDays,
+      weights: recentWeights(u, today),
     };
   }
 
@@ -578,6 +595,15 @@ const Coach = (() => {
     return { reply: res.body.reply, remaining };
   }
 
+  const warmedAt = {};
+  function warm(user) {
+    if (!user || !ready()) return;
+    const now = Date.now(), id = user.id || "default";
+    if (warmedAt[id] && now - warmedAt[id] < 300000) return;
+    warmedAt[id] = now;
+    post("warm", { kind: "warm", lang: langOf(user) }).catch(() => {});
+  }
+
   async function transcribe(user, base64Audio) {
     const fail = kind => Object.assign(new Error(kind), { kind });
     if (!ready()) throw fail(unavailable ? "unavailable" : "error");
@@ -594,7 +620,7 @@ const Coach = (() => {
     summary, normFact, canSuggest, addMemory, removeMemory, declineMemory, saveFact, forgetFact,
     memoryOf: p => list((p || {}).memory), draftKey, actionDraftKey, keepDraft, canRemember,
     actionOf, validateAction, applyAction, undoTo, pendingRemember, pendingAction, hasUnanswered,
-    mergeCoach, classify, pickAudioMime, appendTranscript, encodeWav16k, audioPeak, prepareSpeech, init, cancel, noteFor, chatFor, clearChat, ensureNote, send, transcribe, available, isCapped, remainingFor,
+    mergeCoach, classify, pickAudioMime, appendTranscript, encodeWav16k, audioPeak, prepareSpeech, init, cancel, warm, noteFor, chatFor, clearChat, ensureNote, send, transcribe, available, isCapped, remainingFor,
   };
 })();
 if (typeof module !== "undefined") module.exports = Coach; else window.Coach = Coach;

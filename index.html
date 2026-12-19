@@ -1474,7 +1474,7 @@
 <script src="brain.js?v=20261119"></script>
 <script src="game.js?v=20261119"></script>
 <script src="adapt.js?v=20261217"></script>
-<script src="coach.js?v=20261218e"></script>
+<script src="coach.js?v=20261218f"></script>
 <script src="shop.js?v=20261119"></script>
 <script src="demo.js?v=20261119"></script>
 <script src="tour.js?v=20261119"></script>
@@ -4161,6 +4161,7 @@ function openChat(fromRestore){
   const ui=readChatUi(), inp=document.getElementById("chatInput");
   if(ui.userId===user().id && typeof ui.draft==="string" && !inp.value) inp.value=ui.draft;
   writeChatUi({ open:true });
+  Coach.warm(user());
   renderChat();
   if(!fromRestore) setTimeout(()=>inp.focus(),50);
 }
