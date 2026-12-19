@@ -23,7 +23,7 @@ function fixture() {
 
 test("summary: shape and values for a fixture user", () => {
   const u = fixture(), s = Coach.summary(u, TODAY, u.profile);
-  assert.deepEqual(Object.keys(s).sort(), ["lang", "level", "macros", "profile", "streak", "toNext", "today", "week", "yesterday"]);
+  assert.deepEqual(Object.keys(s).sort(), ["lang", "level", "macros", "name", "profile", "recentDays", "streak", "toNext", "today", "week", "weights", "yesterday"]);
   assert.equal(s.lang, "es");
   assert.equal(s.week.bar, Math.round(Brain.weekScore(u, TODAY).bar * 100) / 100);
   assert.equal(s.week.missing.length, 12);
@@ -35,10 +35,12 @@ test("summary: shape and values for a fixture user", () => {
   const lv = Brain.levelFor(Brain.lifetimePoints(u, TODAY));
   assert.equal(s.level, lv.level.id);
   assert.equal(s.toNext, lv.toNext);
-  // Mon 665 kcal / 50 g, Tue 330 kcal / 20 g (what-if cake and last week's steak excluded)
-  assert.deepEqual(s.macros, { goal: "lean", avgKcal: 498, kcalTarget: 1650, avgProtein: 35, proteinTarget: 100, carbsTarget: 200, fatTarget: 50, weightKg: null });
+  // Mon 665 kcal / 50P / 60C / 25F, Tue 330 kcal / 20P / 40C / 10F (what-if cake and last week's steak excluded from Mon..Tue avg)
+  assert.deepEqual(s.macros, { goal: "lean", avgKcal: 498, kcalTarget: 1650, avgProtein: 35, avgCarbs: 50, avgFat: 18, proteinTarget: 100, carbsTarget: 200, fatTarget: 50, weightKg: null });
   assert.deepEqual(s.yesterday, ["Lentil soup"]);
-  assert.deepEqual(s.today, { kcal: 0, protein: 0 });
+  assert.deepEqual(s.today, { kcal: 0, protein: 0, carbs: 0, fat: 0, meals: [] });
+  assert.equal(s.recentDays.length, 3); // Sun (Steak), Mon, Tue
+  assert.deepEqual(s.weights, []);
 });
 
 test("summary: weekly averages cover Monday..yesterday; today's partial day is separate", () => {
@@ -46,9 +48,10 @@ test("summary: weekly averages cover Monday..yesterday; today's partial day is s
   u.weights = { "2026-11-08": 64.2, "2026-11-10": 63.8, "2026-11-12": 62.0 };
   u.days[TODAY] = [meal("Toast", { ap: 10, ac: 30, af: 5 }), meal("What if", { eaten: false, ap: 99 })];
   const s = Coach.summary(u, TODAY, u.profile);
-  // still Mon 665/50 and Tue 330/20 only; today's 205 kcal / 10 g reported on its own
-  assert.deepEqual(s.macros, { goal: "lean", avgKcal: 498, kcalTarget: 1650, avgProtein: 35, proteinTarget: 100, carbsTarget: 200, fatTarget: 50, weightKg: 63.8 });
-  assert.deepEqual(s.today, { kcal: 205, protein: 10 });
+  // still Mon 665/50 and Tue 330/20 only; today's 205 kcal / 10 g reported on its own with meals
+  assert.deepEqual(s.macros, { goal: "lean", avgKcal: 498, kcalTarget: 1650, avgProtein: 35, avgCarbs: 50, avgFat: 18, proteinTarget: 100, carbsTarget: 200, fatTarget: 50, weightKg: 63.8 });
+  assert.deepEqual(s.today, { kcal: 205, protein: 10, carbs: 30, fat: 5, meals: ["Toast"] });
+  assert.deepEqual(s.weights, [{ date: "2026-11-08", kg: 64.2 }, { date: "2026-11-10", kg: 63.8 }]);
 });
 
 test("summary: on Monday there are no completed days, so averages are null (not 0)", () => {
@@ -58,7 +61,7 @@ test("summary: on Monday there are no completed days, so averages are null (not 
   assert.equal(s.macros.avgKcal, null);
   assert.equal(s.macros.avgProtein, null);
   assert.equal(s.macros.kcalTarget, 1650);
-  assert.deepEqual(s.today, { kcal: 825, protein: 80 });
+  assert.deepEqual(s.today, { kcal: 825, protein: 80, carbs: 70, fat: 25, meals: ["Salmon salad", "Oats", "Lunch"] });
 });
 
 test("summary: yesterday capped at 8 and excludes what-if meals", () => {
@@ -95,8 +98,10 @@ test("summary: empty user doesn't throw", () => {
     assert.equal(s.streak, 0);
     assert.equal(s.level, "sprout");
     assert.deepEqual(s.yesterday, []);
-    assert.deepEqual(s.macros, { goal: "lean", avgKcal: null, kcalTarget: null, avgProtein: null, proteinTarget: null, carbsTarget: null, fatTarget: null, weightKg: null });
-    assert.deepEqual(s.today, { kcal: 0, protein: 0 });
+    assert.deepEqual(s.macros, { goal: "lean", avgKcal: null, kcalTarget: null, avgProtein: null, avgCarbs: null, avgFat: null, proteinTarget: null, carbsTarget: null, fatTarget: null, weightKg: null });
+    assert.deepEqual(s.today, { kcal: 0, protein: 0, carbs: 0, fat: 0, meals: [] });
+    assert.deepEqual(s.recentDays, []);
+    assert.deepEqual(s.weights, []);
     assert.equal(s.week.missing.length, 13);
   }
 });
