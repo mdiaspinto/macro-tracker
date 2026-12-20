@@ -90,7 +90,7 @@ test("Workers AI request: note uses Gemma 4 thinking off; chat uses Qwen 3.8 wit
   const cr = await handle(req({ kind: "chat", lang: "es", summary: {}, messages: msgs(1) }), e, { verifyToken: async () => "leonor" });
   assert.deepEqual(await cr.json(), { reply: "hola", remaining: 29 });
   assert.equal(calls[1].model, "@cf/qwen/qwen3.8-27b");
-  assert.equal(calls[1].input.reasoning_effort, "low");
+  assert.deepEqual(calls[1].input.chat_template_kwargs, { enable_thinking: false });
   assert.equal(calls[1].input.max_completion_tokens, 1600);
 });
 test("chat falls back silently to Gemma 4 when primary chat model fails or returns empty reply", async () => {
@@ -269,22 +269,27 @@ test("system prompts carry the shared rules", async () => {
   }
   assert.match(ai.calls[1].system, /200 words/);
 });
-test("chat carries the knowledge pack and medical guardrails; the daily note stays lean", async () => {
+test("chat carries urgent guardrails in static system prompt and topic-gates reference notes by question", async () => {
   const ai = fakeAi();
   await run({ kind: "note", lang: "en", summary: {} }, env(), ai);
-  await run({ kind: "chat", lang: "en", summary: {}, messages: msgs(1) }, env(), ai);
-  const [note, chat] = ai.calls;
-  for (const p of [note, chat]) {
+  await run({ kind: "chat", lang: "en", summary: {}, messages: [{ role: "user", text: "What did I eat today?" }] }, env(), ai);
+  await run({ kind: "chat", lang: "es", summary: {}, messages: [{ role: "user", text: "Tengo dudas sobre demencia y Alzheimer" }] }, env(), ai);
+  const [note, chatPlain, chatBrain] = ai.calls;
+  for (const p of [note, chatPlain]) {
     assert.match(p.system, /never diagnose/i);
     assert.match(p.system, /start, stop or change a medication/);
     assert.match(p.system, /get medical help now/);
     assert.doesNotMatch(p.system, /suggest talking to a doctor\.$/m);
   }
-  assert.match(chat.system, /REFERENCE NOTES/);
-  assert.match(chat.system, /Lancet Commission/);
-  assert.match(chat.system, /Signs of stroke/);
+  // Static system prompt stays lean (no full 2000-token reference pack), urgent rules always present
+  assert.match(chatPlain.system, /Signs of stroke/);
+  assert.doesNotMatch(chatPlain.system, /Lancet Commission/);
+  assert.doesNotMatch(JSON.stringify(chatPlain.messages), /Lancet Commission/);
+  // Matching topic injects the relevant knowledge section into user context while keeping system static
+  assert.equal(chatPlain.system, chatBrain.system, "system prompt stays 100% static for KV prefix caching");
+  assert.match(JSON.stringify(chatBrain.messages), /Lancet Commission/);
   assert.doesNotMatch(note.system, /REFERENCE NOTES/);
-  assert.equal(chat.maxTokens, 1600);
+  assert.equal(chatPlain.maxTokens, 1600);
 });
 test("weight: 20 a day per user; 21st -> 429, old-style body otherwise unchanged", async () => {
   const e = env(), ai = fakeAi();
@@ -424,8 +429,8 @@ async function readSse(response) {
 
 test("chat stream: streams deltas without json_schema, reports thinking phase, strips split <action> tag", async () => {
   const calls = [];
-  const e = { ...env(), AI: { run: async (model, input) => {
-    calls.push({ model, input });
+  const e = { ...env(), AI: { run: async (model, input, opts) => {
+    calls.push({ model, input, opts });
     return sseStream([
       { choices: [{ delta: { reasoning_content: "checking macros" } }] },
       { choices: [{ delta: { content: "Keep intake < 1600 kcal. " } }] },
@@ -442,7 +447,8 @@ test("chat stream: streams deltas without json_schema, reports thinking phase, s
   assert.equal(calls[0].model, "@cf/qwen/qwen3.8-27b");
   assert.equal(calls[0].input.stream, true);
   assert.equal(calls[0].input.response_format, undefined);
-  assert.equal(calls[0].input.reasoning_effort, "low");
+  assert.deepEqual(calls[0].input.chat_template_kwargs, { enable_thinking: false });
+  assert.equal(calls[0].opts?.headers?.["x-session-affinity"], "chat:leonor");
 
   assert.deepEqual(events[0], { phase: "thinking" });
   const deltas = events.filter((x) => typeof x.delta === "string").map((x) => x.delta).join("");
@@ -549,4 +555,21 @@ test("transcribe: invalid/missing audio -> 400; silence -> 200 empty without cap
   const over = await handle(req({ kind: "transcribe", lang: "en", audio: "AAAA" }), e, { verifyToken: async () => "leonor" });
   assert.equal(over.status, 429);
   assert.deepEqual(await over.json(), { error: "daily_limit" });
+});
+
+// ---- latency: cache pre-warm ----
+test("warm: runs 1-token pre-warm with x-session-affinity and consumes no cap", async () => {
+  const calls = [];
+  const e = { ...env(), AI: { run: async (model, input, opts) => {
+    calls.push({ model, input, opts });
+    return { choices: [{ message: { content: "ok" }, finish_reason: "length" }] };
+  } } };
+  const r = await handle(req({ kind: "warm", lang: "es" }), e, { verifyToken: async () => "leonor" });
+  assert.equal(r.status, 200);
+  assert.deepEqual(await r.json(), { ok: true });
+  assert.equal(calls[0].model, "@cf/qwen/qwen3.8-27b");
+  assert.equal(calls[0].input.max_completion_tokens, 1);
+  assert.deepEqual(calls[0].input.chat_template_kwargs, { enable_thinking: false });
+  assert.equal(calls[0].opts?.headers?.["x-session-affinity"], "chat:leonor");
+  assert.equal(e.COACH_LIMITS.m.size, 0, "warm never consumes daily cap");
 });
