@@ -70,6 +70,18 @@ test("leaderboard copy is exact", () => {
     assert.equal(T.es[k], want[k][1], "es." + k);
   });
 });
+test("study screen copy is exact", () => {
+  const want = {
+    study: ["Meet the friends", "Conoce a los amigos"],
+    studyHint: ["Look at the faces and learn their names.", "Mira las caras y aprende sus nombres."],
+    studyLeft: ["The game starts in {n} s", "El juego empieza en {n} s"],
+    studySkip: ["Start now", "Empezar ya"],
+  };
+  Object.keys(want).forEach((k) => {
+    assert.equal(T.en[k], want[k][0], "en." + k);
+    assert.equal(T.es[k], want[k][1], "es." + k);
+  });
+});
 test("no medical claims", () => {
   each((l, k, v) => assert.ok(!/alzheimer|prevent|prevenir|cura/i.test(v), l + "." + k + ": " + v));
 });

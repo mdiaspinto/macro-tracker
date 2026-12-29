@@ -126,6 +126,10 @@
   .bar i{display:block;height:100%;width:0;border-radius:999px;background:var(--brain)}
   .who{color:var(--muted);font-size:17px}
   .best{color:var(--brain);font-weight:700;margin-top:2px}
+  .study{display:grid;grid-template-columns:repeat(4,1fr);gap:10px 4px;padding:14px 8px}
+  .study div{display:flex;flex-direction:column;align-items:center;font-weight:700;font-size:19px}
+  .study img{width:100%;max-width:88px;aspect-ratio:1;object-fit:contain}
+  .studybar{position:sticky;bottom:max(12px,env(safe-area-inset-bottom));padding:14px 16px}
   .cheer{width:168px;height:168px;margin:0 auto}
 
   /* Game stage: the playroom image at its own ratio, so the rug box always sits on the rug. */
@@ -275,6 +279,10 @@ const T = {
     namesQ: "What is this friend's name?",
     meet: "Meet {name}!",
     gotIt: "Got it",
+    study: "Meet the friends",
+    studyHint: "Look at the faces and learn their names.",
+    studyLeft: "The game starts in {n} s",
+    studySkip: "Start now",
     right: "Well done!",
     wrong: "Not this time. Keep going!",
     langLabel: "Language",
@@ -353,6 +361,10 @@ const T = {
     namesQ: "¿Cómo se llama este amigo?",
     meet: "¡Te presento a {name}!",
     gotIt: "Entendido",
+    study: "Conoce a los amigos",
+    studyHint: "Mira las caras y aprende sus nombres.",
+    studyLeft: "El juego empieza en {n} s",
+    studySkip: "Empezar ya",
     right: "¡Muy bien!",
     wrong: "Esta vez no. ¡Sigue así!",
     langLabel: "Idioma",
@@ -490,8 +502,8 @@ function resetAccount() {
 /* ---------- Rendering helpers ---------- */
 const app = $("app");
 let redraw = null;
-let screenId = 0;
-function render(html, again) { screenId++; redraw = again || null; app.innerHTML = html; document.documentElement.lang = state.lang; document.title = t("title"); window.scrollTo(0, 0); }
+let screenId = 0, studyTimer = 0;
+function render(html, again) { clearInterval(studyTimer); screenId++; redraw = again || null; app.innerHTML = html; document.documentElement.lang = state.lang; document.title = t("title"); window.scrollTo(0, 0); }
 const backLink = () => (sync.trackerSession() ? `<a class="back" href="../">${esc(t("back"))}</a>` : "");
 const langToggle = () => `<div class="lang" role="group" aria-label="${esc(t("langLabel"))}">` +
   ["en", "es"].map((l) => `<button data-act="lang" data-v="${l}" aria-pressed="${state.lang === l}">${esc(t(l === "en" ? "langEn" : "langEs"))}</button>`).join("") + `</div>`;
@@ -642,6 +654,21 @@ function showCheer(mode, playMs, score, rating, newBest) {
     ${newBest ? `<p class="streak">${esc(t("newBest"))}</p>` : ""}<p class="mins">${esc(t("played", { m }))}</p>
     <button class="btn primary wide" data-act="play" data-v="${mode}">${esc(t("playAgain"))}</button>
     <button class="btn ghost wide" data-act="home">${esc(t("chooseGame"))}</button></div></div>`, () => showCheer(mode, playMs, score, rating, newBest));
+}
+// Before Name that friend: every friend with its name for STUDY_S seconds, then the game starts by itself.
+// The countdown waits while the page is hidden. render() stops it, so leaving this screen never starts a game.
+const STUDY_S = 60;
+function showStudy(left) {
+  render(`<div class="page"><div class="top"><button class="btn small ghost" data-act="home">${esc(t("home"))}</button>${langToggle()}</div>
+    <div class="center"><h1>${esc(t("study"))}</h1><p>${esc(t("studyHint"))}</p></div>
+    <div class="card study">${Cast.MEMBERS.map((m) => `<div><img src="${m.img}" alt="">${esc(m.name)}</div>`).join("")}</div>
+    <div class="card stack center studybar"><p class="mins" id="studyLeft">${esc(t("studyLeft", { n: left }))}</p>
+      <button class="btn primary wide" data-act="studySkip">${esc(t("studySkip"))}</button></div></div>`, () => showStudy(left));
+  studyTimer = setInterval(() => {
+    if (document.visibilityState === "hidden") return;
+    if (--left <= 0) return startGame("names");
+    $("studyLeft").textContent = t("studyLeft", { n: left });
+  }, 1000);
 }
 
 /* ---------- Accounts ---------- */
@@ -1135,7 +1162,8 @@ app.addEventListener("click", (e) => {
     case "profile": openProfile(state.profiles[+b.dataset.i], pendingUpload); break;
     case "signout": saveNow(); saveProgress(); resetAccount(); sync.signOut(); Object.assign(state, { key: null, name: "", guest: false, sessions: {}, progress: null }); showWelcome(); break;
     case "retry": if (failRetry) failRetry(); break;
-    case "play": startGame(v); break;
+    case "play": if (v === "names") showStudy(STUDY_S); else startGame(v); break;
+    case "studySkip": startGame("names"); break;
     case "len": setLen(v); document.querySelectorAll("[data-act=len]").forEach((x) => x.setAttribute("aria-pressed", String(x === b))); break;
     case "home": goHome(); break;
     case "progress": showProgress(); break;
